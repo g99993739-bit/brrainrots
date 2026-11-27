@@ -51,6 +51,8 @@ LINES = [
 ]
 GAP = {12: 0.9, 0: 0.30, 1: 0.20, 2: 0.18, 10: 0.10, 11: 0.05}
 LEAD_IN = 0.55
+VOICE_NAME = os.environ.get("VOICE", "slt")  # flite voices: slt, awb, rms, kal
+VOICE_SPEED = os.environ.get("VOICE_SPEED", "1.17")
 TAIL = 1.1
 
 # --------------------------------------------------------------------------
@@ -70,7 +72,7 @@ def make_voice(i):
     out = os.path.join(WORK, f"line{i}.wav")
     subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-         f"flite=textfile={tf}:voice=slt", "-af", "atempo=1.17,aresample=44100,highpass=f=150",
+         f"flite=textfile={tf}:voice={VOICE_NAME}", "-af", f"atempo={VOICE_SPEED},aresample=44100,highpass=f=150",
          "-ac", "1", "-c:a", "pcm_s16le", out], check=True)
     a = read_wav(out)
     thr = 0.012
