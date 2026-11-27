@@ -53,6 +53,8 @@ GAP = {12: 0.9, 0: 0.30, 1: 0.20, 2: 0.18, 10: 0.10, 11: 0.05}
 LEAD_IN = 0.55
 VOICE_NAME = os.environ.get("VOICE", "slt")  # flite voices: slt, awb, rms, kal
 VOICE_SPEED = os.environ.get("VOICE_SPEED", "1.17")
+PIPER_MODEL = os.environ.get("PIPER_MODEL")  # path to a piper .onnx voice -> natural voice
+PIPER_PACE = os.environ.get("PIPER_PACE", "0.88")  # <1 = faster
 TAIL = 1.1
 
 # --------------------------------------------------------------------------
@@ -70,10 +72,17 @@ def make_voice(i):
     tf = os.path.join(WORK, f"line{i}.txt")
     open(tf, "w").write(text)
     out = os.path.join(WORK, f"line{i}.wav")
-    subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-         f"flite=textfile={tf}:voice={VOICE_NAME}", "-af", f"atempo={VOICE_SPEED},aresample=44100,highpass=f=150",
-         "-ac", "1", "-c:a", "pcm_s16le", out], check=True)
+    if PIPER_MODEL:  # natural neural voice (piper-tts)
+        raw = os.path.join(WORK, f"line{i}_raw.wav")
+        subprocess.run(["python3", "-m", "piper", "-m", PIPER_MODEL, "-f", raw, "--length-scale", PIPER_PACE],
+                       input=text.encode(), check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-af",
+                        "aresample=44100,highpass=f=80", "-ac", "1", "-c:a", "pcm_s16le", out], check=True)
+    else:  # robotic fallback: ffmpeg flite
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+             f"flite=textfile={tf}:voice={VOICE_NAME}", "-af", f"atempo={VOICE_SPEED},aresample=44100,highpass=f=150",
+             "-ac", "1", "-c:a", "pcm_s16le", out], check=True)
     a = read_wav(out)
     thr = 0.012
     idx = np.where(np.abs(a) > thr)[0]
