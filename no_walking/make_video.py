@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-"Gravity turns off every time someone walks" -- TikTok-style story short generator.
+"Gravity turns off every time someone walks" -- TikTok-style story short generator,
+set in a Roblox-looking town (blocky buildings, studded baseplate, noob avatars, boxy hover-cars).
 
 Premise: in Hoverville every footstep switches gravity off for the whole town, so
 nobody walks.  Everyone rides flying cars and planes.  Then one guy (Gary) breaks
@@ -11,7 +12,8 @@ sound-effect helpers):
   * narration : piper neural voice if PIPER_MODEL is set, otherwise ffmpeg's flite
   * audio     : numpy-synthesised beat + sfx, ducked under the voice, chopped
                 whenever gravity is off
-  * visuals   : PIL frames (emoji sprites, big stroked captions, shake/zoom/glitch)
+  * visuals   : PIL frames (procedural Roblox-style sprites from blocky.py, big stroked captions,
+                shake/zoom/glitch)
 
 Usage:
   PIPER_MODEL=/path/en_US-ryan-high.onnx python3 make_video.py      # -> no_walking.mp4
@@ -39,11 +41,14 @@ WORK = os.environ.get("NOWALK_WORK", os.path.join(HERE, "_work"))
 OUT = os.path.join(HERE, "no_walking.mp4")
 os.makedirs(WORK, exist_ok=True)
 
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True  # no __pycache__ clutter (also inside gravity_off/)
+import blocky as B  # noqa: E402  (Roblox-style sprites)
+
 # Re-use the toolkit from the gravity_off short (loaded by path: both files are called make_video.py).
 os.environ["GRAVITY_WORK"] = WORK
 _spec = importlib.util.spec_from_file_location("gravity_base", os.path.join(HERE, "..", "gravity_off", "make_video.py"))
 base = importlib.util.module_from_spec(_spec)
-sys.dont_write_bytecode = True  # don't leave a __pycache__ inside gravity_off/
 _spec.loader.exec_module(base)
 
 W, H, FPS, SR = base.W, base.H, base.FPS, base.SR
@@ -51,8 +56,8 @@ YELLOW, RED, GREEN = base.YELLOW, base.RED, base.GREEN
 CYAN = (60, 220, 255)
 clamp, out_cubic, out_back, in_quad = base.clamp, base.out_cubic, base.out_back, base.in_quad
 tt, sweep, noise, lowpass, mix = base.tt, base.sweep, base.noise, base.lowpass, base.mix
-emo, text_sprite, caption_sprite, place = base.emo, base.text_sprite, base.caption_sprite, base.place
-mix_col, make_bg, arrow, rounded_label, camera = base.mix_col, base.make_bg, base.arrow, base.rounded_label, base.camera
+text_sprite, caption_sprite, place = base.text_sprite, base.caption_sprite, base.place
+mix_col, arrow, rounded_label, camera = base.mix_col, base.arrow, base.rounded_label, base.camera
 
 BPM = 132
 BEAT = 60 / BPM
@@ -112,15 +117,14 @@ PIPER_PACE = os.environ.get("PIPER_PACE", "0.88")  # <1 = faster
 
 SCENE_OF_LINE = {0: "hook", 1: "nowalk", 2: "traffic", 3: "rule", 4: "sidewalk", 5: "gary", 6: "step",
                  7: "off", 8: "physics", 9: "launch", 10: "fall", 11: "yoyo", 12: "arrest", 13: "mayor", 14: "cta"}
-BGS = {
-    "hook": ((78, 26, 130), (8, 4, 44)), "nowalk": ((150, 0, 30), (30, 0, 8)), "traffic": ((22, 84, 170), (6, 10, 52)),
-    "rule": ((200, 100, 10), (44, 12, 0)), "sidewalk": ((104, 88, 62), (22, 18, 14)), "gary": ((20, 104, 112), (2, 20, 34)),
-    "step": ((90, 8, 14), (6, 0, 0)), "off": ((96, 34, 168), (10, 0, 54)), "physics": ((10, 64, 128), (0, 6, 32)),
-    "launch": ((40, 90, 200), (6, 0, 40)), "fall": ((150, 44, 20), (32, 6, 0)), "arrest": ((120, 20, 44), (22, 0, 16)),
-    "mayor": ((236, 168, 0), (96, 34, 0)), "cta": ((170, 10, 110), (30, 0, 60)),
+DAY = ((86, 160, 235), (170, 215, 250))
+SKY = {  # (top, bottom) sky colours per scene: the mood changes, the Roblox daylight stays
+    "hook": DAY, "nowalk": ((200, 50, 60), (250, 140, 130)), "traffic": DAY, "rule": ((235, 150, 50), (255, 210, 140)),
+    "sidewalk": ((196, 170, 120), (228, 208, 168)), "gary": ((80, 150, 215), (165, 210, 240)), "step": ((110, 28, 40), (190, 90, 80)),
+    "off": ((120, 70, 200), (200, 150, 240)), "physics": DAY, "launch": DAY, "fall": ((200, 100, 60), (245, 175, 120)),
+    "arrest": ((150, 50, 80), (225, 120, 130)), "mayor": ((255, 196, 60), (255, 236, 160)), "cta": ((235, 70, 150), (255, 170, 215)),
 }
-BG_YOYO = {True: ((70, 26, 176), (10, 0, 56)), False: ((210, 36, 64), (44, 0, 12))}  # gravity OFF / ON
-STAR_FX = {"launch": (1, 7.0), "physics": (-1, 1.0), "off": (-1, 0.5)}  # (direction, speed multiplier)
+SKY_YOYO = {True: ((110, 60, 210), (190, 140, 245)), False: ((220, 50, 80), (250, 140, 150))}  # gravity OFF / ON
 
 # --------------------------------------------------------------------------
 # Voice + timeline
@@ -340,6 +344,17 @@ def sfx_crash(d=0.8, seed=0):
     return np.tanh(lowpass(n, 2400) * np.exp(-t * 10) * 1.6 + clang + sweep(110, 35, d) * np.exp(-t * 6)) * 0.9
 
 
+def sfx_oof(d=0.4):
+    """A short falling grunt with a breathy tail: the universal sound of getting hit."""
+    t = tt(d)
+    ph = 2 * np.pi * np.cumsum(230 * np.exp(-t * 3.0) + 105) / SR
+    saw = ((ph / (2 * np.pi)) % 1) * 2 - 1
+    body = lowpass(saw, 900) * np.minimum(1, t * 90) * np.exp(-t * 6.5)
+    n = noise(d, 33)
+    puff = (n - lowpass(n, 2500)) * np.clip((t - 0.18) / 0.04, 0, 1) * np.exp(-(t - 0.18).clip(0) * 20) * 0.5
+    return np.tanh(body * 2.2 + puff) * 0.8
+
+
 def sfx_sparkle():
     out = np.zeros(int(1.0 * SR))
     for k, f in enumerate((2093, 2637, 3136, 4186)):
@@ -454,12 +469,15 @@ def build_audio():
     mix(sfx, base.sfx_whoosh(0.5), EV["mayor"] - 0.05, 0.8)
     mix(sfx, base.sfx_explosion(1.4), EV["moon"], 0.9)
     mix(sfx, base.sfx_boing(), EV["moon"] + 0.1, 0.6)
+    mix(sfx, sfx_oof(0.5), EV["moon"] + 0.3, 0.8)
     # 10: gravity returns
     mix(sfx, sfx_fall_long(EV["fall"] - CH[10][0][0] + 0.4), CH[10][0][0], 0.7)
     for k, hit in enumerate(sorted(h for _, _, _, h in fall_objects())):
         mix(sfx, sfx_crash(0.7, k), hit, 0.45)
     mix(sfx, base.sfx_explosion(1.4), EV["fall"] + 0.3, 0.9)
     mix(sfx, base.sfx_wah(), CH[10][1][0] + 0.3, 0.45)
+    for k, dt_ in enumerate((0.05, 0.28, 0.52)):
+        mix(sfx, sfx_oof(), CH[10][1][0] + dt_, 0.55 - 0.1 * k)
     mix(sfx, sfx_heartbeat(), CH[10][2][0] + 0.2, 0.8)
     mix(sfx, sfx_thud(0.4, 130), EV["step2"], 0.9)
     # 11: yo-yo
@@ -498,95 +516,92 @@ def build_audio():
 
 
 # --------------------------------------------------------------------------
-# Drawing helpers
+# Drawing helpers  (all the Roblox-style sprites live in blocky.py)
 # --------------------------------------------------------------------------
-GROUND = 1090
-PLANES = {"✈️", "🛩️"}
+GROUND = 1140  # y where avatars' feet touch the sidewalk
+DARK = (10, 10, 24)
+GROUND_KINDS = ["car", "taxi", "police", "ambulance", "bus", "fire"]
 
 
-@lru_cache(maxsize=512)
-def esp(ch, size, flip=False):
-    spr = emo(ch, int(size))
-    return spr.transpose(Image.FLIP_LEFT_RIGHT) if flip else spr
+def q(v, step):
+    return round(v / step) * step
 
 
-@lru_cache(maxsize=512)
-def vsprite(ch, size, d=1):
-    """Vehicle sprite facing right (d=1) or left (d=-1); planes are levelled out."""
-    spr = emo(ch, int(size))
-    if ch in PLANES:
-        spr = spr.rotate(-45, expand=True, resample=Image.BICUBIC)  # nose NE -> E
-    if d < 0:
-        spr = spr.transpose(Image.FLIP_LEFT_RIGHT)
-    return spr
+def pose_kw(pose, ph=0.0):
+    """Avatar limb angles for a named pose (quantised so the sprite cache stays small)."""
+    s = math.sin(ph)
+    if pose == "walk":
+        return dict(la=q(28 * s, 7), ra=q(-28 * s, 7), lift_l=q(0.6 * max(0, s), 0.15), lift_r=q(0.6 * max(0, -s), 0.15))
+    if pose == "step":  # frozen mid-stride
+        return dict(la=20, ra=-20, lift_r=0.75)
+    if pose == "float":
+        return dict(la=70, ra=70, ll=18, rl=18)
+    if pose == "dance":
+        return dict(la=q(100 + 55 * s, 7), ra=q(100 - 55 * s, 7), ll=q(12 * s, 6), rl=q(12 * s, 6),
+                    lift_l=q(0.5 * max(0, s), 0.25), lift_r=q(0.5 * max(0, -s), 0.25))
+    return {}
 
 
-@lru_cache(maxsize=64)
-def shadow_sprite(ch, size):
-    spr = esp(ch, size)
-    blk = Image.new("RGBA", spr.size, (8, 8, 22, 255))
-    blk.putalpha(spr.getchannel("A"))
-    return blk
+def avatar(c, x, feet_y, h, pose="stand", ph=0.0, face="smile", angle=0.0, scale=1.0, alpha=1.0, **kw):
+    """Draw a Roblox avatar standing with its feet at (x, feet_y)."""
+    h = int(h)
+    spr = B.noob(h, face=face, **pose_kw(pose, ph), **kw)
+    u = h / 5.2
+    extra = u if kw.get("acc") else 0.0
+    place(c, spr, x, feet_y - (extra + h) + spr.height / 2, scale, angle, alpha)
 
 
-@lru_cache(maxsize=16)
-def skyline_img(ground, seed, body, win, hmin, hmax, win_p):
+@lru_cache(maxsize=1024)
+def veh(kind, w, color=0, pilot="", d=1, siren=0):
+    spr = B.vehicle(kind, int(w), color, pilot, siren)
+    return spr.transpose(Image.FLIP_LEFT_RIGHT) if d < 0 else spr
+
+
+def rocket(c, spr, x, y, a, length, fh):
+    """Vehicle pointing `a` degrees CCW from east with a flame trailing out the back."""
+    dx, dy = math.cos(math.radians(a)), -math.sin(math.radians(a))
+    place(c, B.flame(int(fh)), x - dx * (length / 2 + fh * 0.4), y - dy * (length / 2 + fh * 0.4), angle=a - 90)
+    place(c, spr, x, y, angle=a)
+
+
+def panel(c, box, fill=(20, 22, 28), alpha=0.82, r=30, outline=None):
+    x0, y0, x1, y1 = [int(v) for v in box]
+    ov = Image.new("RGB", (x1 - x0, y1 - y0), fill)
+    m = Image.new("L", ov.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle([0, 0, ov.width - 1, ov.height - 1], radius=r, fill=int(255 * alpha))
+    c.paste(ov, (x0, y0), m)
+    if outline:
+        ImageDraw.Draw(c).rounded_rectangle([x0, y0, x1, y1], radius=r, outline=outline, width=4)
+
+
+def sparkle(c, x, y, s, t):
+    r = s * (0.7 + 0.3 * math.sin(t * 9 + x))
+    ImageDraw.Draw(c).polygon([(x, y - r), (x + r * 0.28, y - r * 0.28), (x + r, y), (x + r * 0.28, y + r * 0.28), (x, y + r),
+                               (x - r * 0.28, y + r * 0.28), (x - r, y), (x - r * 0.28, y - r * 0.28)], fill=(255, 235, 90))
+
+
+def town(c, dusty=False):
+    layer = B.town_layer(GROUND, dusty)
+    c.paste(layer, (0, 0), layer)
+
+
+def make_traffic(seed, n, lanes, kinds, sizes, speeds, faces=("smile",)):
     rng = random.Random(seed)
-    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    x = -20
-    while x < W:
-        bw, bh = rng.randint(90, 190), rng.randint(hmin, hmax)
-        d.rectangle([x, ground - bh, x + bw, ground + 4], fill=body)
-        if rng.random() < 0.4:
-            d.rectangle([x + bw // 2 - 6, ground - bh - 60, x + bw // 2 + 6, ground - bh], fill=body)
-        for wy in range(ground - bh + 24, ground - 30, 44):
-            for wx in range(x + 16, x + bw - 24, 36):
-                if rng.random() < win_p:
-                    d.rectangle([wx, wy, wx + 16, wy + 22], fill=win)
-        x += bw + rng.randint(-10, 14)
-    return im
+    return [(rng.choice(kinds), rng.choice(lanes) + rng.randint(-30, 30), rng.randint(*sizes), rng.uniform(*speeds),
+             rng.uniform(0, W + 500), rng.choice((1, -1)), rng.randint(0, 7), rng.choice(faces)) for _ in range(n)]
 
 
-def town(c, ground=GROUND, street=True, dusty=False):
-    back = skyline_img(ground, 3, (40, 38, 92, 255), (255, 214, 120, 255), 300, 720, 0.35)
-    front = skyline_img(ground, 11, (22, 20, 58, 255), (255, 232, 140, 255), 170, 420, 0.5)
-    c.paste(back, (0, 0), back)
-    c.paste(front, (0, 0), front)
-    if street:
-        d = ImageDraw.Draw(c)
-        top = (130, 120, 100) if dusty else (140, 142, 158)
-        mid = (96, 88, 72) if dusty else (88, 90, 104)
-        d.rectangle([0, ground, W, H], fill=(44, 42, 54))
-        d.rectangle([0, ground, W, ground + 300], fill=mid)
-        d.rectangle([0, ground, W, ground + 16], fill=top)
-        for x in range(0, W + 180, 180):
-            d.line([x, ground + 16, x - 40, ground + 300], fill=(60, 58, 70), width=5)
+SKY_CARS = make_traffic(4, 10, [330, 470, 620, 770, 900], GROUND_KINDS + ["heli"], (150, 215), (90, 190))
+SKY_PLANES = make_traffic(8, 5, [360, 540, 740, 880], ["plane"], (280, 380), (260, 420))
+SKY_SMALL = make_traffic(2, 9, [520, 640, 760, 860], GROUND_KINDS, (110, 150), (60, 140), ("scared", "sweat"))
 
 
-def make_traffic(seed, n, lanes, kinds, sizes, speeds):
-    rng = random.Random(seed)
-    out = []
-    for _ in range(n):
-        out.append((rng.choice(kinds), rng.choice(lanes) + rng.randint(-30, 30), rng.randint(*sizes),
-                    rng.uniform(*speeds), rng.uniform(0, W + 500), rng.choice((1, -1))))
-    return out
-
-
-CARS = ["🚗", "🚕", "🚙", "🚌", "🚓", "🚑", "🚒"]
-SKY_CARS = make_traffic(4, 11, [330, 480, 640, 800, 930], CARS + ["🚁"], (120, 190), (90, 190))
-SKY_PLANES = make_traffic(8, 5, [380, 560, 760, 900], ["✈️", "🛩️"], (190, 290), (260, 420))
-SKY_SMALL = make_traffic(2, 9, [560, 680, 800, 900, 980], CARS, (90, 120), (60, 140))
-
-
-def fly_traffic(c, t, specs, ghost=False):
-    d = ImageDraw.Draw(c)
+def fly_traffic(c, t, specs):
     span = W + 500
-    for ch, lane, size, speed, x0, dr in specs:
+    for kind, lane, size, speed, x0, dr, col, face in specs:
         x = (x0 + dr * speed * t) % span - 250
         y = lane + 14 * math.sin(t * 2.3 + x0)
-        d.line([x - dr * size * 0.5, y + 6, x - dr * (size * 0.5 + 90), y + 6], fill=(220, 240, 255), width=5)
-        place(c, vsprite(ch, size, dr), x, y)
+        place(c, veh(kind, size, col, face, dr, int(t * 6 + x0) % 2), x, y)
 
 
 def bubble(c, x, y, w, h, tail_to, fill=(255, 255, 255), outline=(20, 20, 30)):
@@ -619,18 +634,16 @@ def no_sign_parts(r):
 
 def reticle(c, x, y, t, r=110):
     d = ImageDraw.Draw(c)
-    k = 0.5 + 0.5 * math.sin(t * 16)
-    col = mix_col((255, 255, 255), RED, k)
+    col = mix_col((255, 255, 255), RED, 0.5 + 0.5 * math.sin(t * 16))
     d.ellipse([x - r * 1.6, y - r * 0.4, x + r * 1.6, y + r * 0.4], outline=col, width=8)
     d.ellipse([x - r * 0.8, y - r * 0.2, x + r * 0.8, y + r * 0.2], outline=col, width=6)
 
 
-def shock_ring(c, x, y, q, maxr=1400, width=10, col=(255, 255, 255)):
-    if q < 0:
+def shock_ring(c, x, y, q_, maxr=1400, width=10, col=(255, 255, 255)):
+    if q_ < 0:
         return
-    r = q * maxr
-    d = ImageDraw.Draw(c)
-    d.ellipse([x - r, y - r * 0.28, x + r, y + r * 0.28], outline=col, width=max(2, int(width * (1 - clamp(q)))))
+    r = q_ * maxr
+    ImageDraw.Draw(c).ellipse([x - r, y - r * 0.28, x + r, y + r * 0.28], outline=col, width=max(2, int(width * (1 - clamp(q_)))))
 
 
 # --------------------------------------------------------------------------
@@ -645,34 +658,33 @@ def sc_hook(c, S):
     for dx, col in ((-j, (0, 255, 255)), (j, (255, 0, 120)), (0, YELLOW)):
         place(c, text_sprite("HOVERVILLE", 126, col, 12 if col == YELLOW else 0), 540 + dx, 270)
     place(c, text_sprite("POP. 8,402", 54, (255, 255, 255), 8), 540, 380)
-    floaters = [("☕", 150, 250, 780), ("🍕", 150, 860, 700), ("📱", 130, 800, 900), ("🐕", 160, 200, 940)]
+    floaters = [("crate", 130, 250, 780), ("ball", 120, 860, 700), ("cone", 120, 800, 900), ("barrel", 130, 200, 940)]
     if S.ci >= 1:
         t0 = CH[0][1][0]
         for k, (e, sz, x, y) in enumerate(floaters):
             sc = out_back((t - t0 - 0.12 * k) / 0.3)
             if sc > 0.05:
-                place(c, esp(e, int(sz * sc)), x + 25 * math.sin(t * 1.4 + k), y - 40 * (t - t0) + 20 * math.sin(t * 2 + k),
-                      angle=(t - t0) * 30 * (1 if k % 2 else -1))
+                place(c, B.prop(e, sz), x + 25 * math.sin(t * 1.4 + k), y - 40 * (t - t0) + 20 * math.sin(t * 2 + k),
+                      scale=sc, angle=(t - t0) * 30 * (1 if k % 2 else -1))
     if S.ci == 2:
-        q = t - CH[0][2][0]
+        qq = t - CH[0][2][0]
         for k in range(5):
-            shock_ring(c, 540, GROUND + 30, ((q - 0.1 - k * BEAT) / 0.7), 900)
-        step = (q % BEAT) / BEAT
-        place(c, esp("🚶", 330), 540, GROUND - 165 - 22 * abs(math.sin(math.pi * step)), scale=out_back(q / 0.25))
+            shock_ring(c, 540, GROUND + 30, (qq - 0.1 - k * BEAT) / 0.7, 900)
+        step = (qq % BEAT) / BEAT
+        avatar(c, 540, GROUND + 10 - 22 * abs(math.sin(math.pi * step)), 330, "walk", ph=math.pi * qq / BEAT, scale=out_back(qq / 0.25))
 
 
 def sc_nowalk(c, S):
     t = S.t
-    d = ImageDraw.Draw(c)
     k = out_back((t - CH[1][0][0]) / 0.25)
     back, front = no_sign_parts(330)
-    pulse = 1 + 0.025 * math.sin(t * 10)
-    place(c, back, 540, 640, k * pulse)
-    place(c, esp("🚶", 330), 540, 640, k * pulse)
-    place(c, front, 540, 640, k * pulse)
+    pulse = k * (1 + 0.025 * math.sin(t * 10))
+    place(c, back, 540, 640, pulse)
+    place(c, B.noob(440, **pose_kw("walk", math.pi * (t - CH[1][0][0]) / BEAT)), 540, 660, pulse)
+    place(c, front, 540, 640, pulse)
     if S.ci >= 1:
         kk = out_back((t - CH[1][1][0]) / 0.25)
-        rounded_label(c, "FINE: $5,000,000", 540, 1060, 76, (255, 255, 255), (20, 20, 30), 0, 50, scale=max(0.01, kk), angle=-4)
+        rounded_label(c, "FINE: 5M ROBUX", 540, 1060, 76, (255, 255, 255), (20, 22, 28), 0, 50, scale=max(0.01, kk), angle=-4)
 
 
 def sc_traffic(c, S):
@@ -681,51 +693,48 @@ def sc_traffic(c, S):
     fly_traffic(c, t, SKY_CARS)
     if S.ci >= 1:
         k = clamp((t - CH[2][1][0]) / 0.5)
-        fly_traffic(c, t, [(ch, lane, int(sz * k) + 1, sp, x0 - 400 * (1 - k), dr) for ch, lane, sz, sp, x0, dr in SKY_PLANES])
+        fly_traffic(c, t, [(kd, lane, max(60, int(sz * k / 20) * 20), sp, x0 - 400 * (1 - k), dr, col, face)
+                           for kd, lane, sz, sp, x0, dr, col, face in SKY_PLANES])
     if S.ci == 2:
         t0 = CH[2][2][0]
-        rows = [("🚌", "SCHOOL", "🏫", 470), ("✈️", "BATHROOM", "🚽", 700), ("🚁", "WORK", "💼", 930)]
-        d = ImageDraw.Draw(c)
-        d.rectangle([0, 330, W, 1060], fill=(10, 14, 40))
-        for k, (veh, lab, ico, y) in enumerate(rows):
+        panel(c, (30, 330, 1050, 1070), alpha=0.9)
+        rows = [("bus", "SCHOOL", "school", 470), ("plane", "BATHROOM", "toilet", 700), ("heli", "WORK", "briefcase", 930)]
+        for k, (kind, lab, ico, y) in enumerate(rows):
             sc = out_back((t - t0 - 0.28 * k) / 0.28)
             if sc <= 0.02:
                 continue
-            place(c, vsprite(veh, 210, 1), 230, y, sc)
-            place(c, text_sprite("→", 110, (255, 255, 255), 10), 440, y, sc)
-            place(c, esp(ico, 140), 560, y, sc)
+            place(c, veh(kind, 250, k + 3, "smile", 1), 240, y, sc)
+            place(c, text_sprite("→", 110, (255, 255, 255), 10), 460, y, sc)
+            place(c, B.icon(ico, 140), 590, y, sc)
             place(c, text_sprite(lab, 58, YELLOW, 8), 850, y, sc)
 
 
 def sc_rule(c, S):
     t = S.t
     d = ImageDraw.Draw(c)
-    town(c, street=True)
-    # sign post + board
+    town(c)
     k = out_back((t - CH[3][0][0] + 0.05) / 0.3)
-    d.rectangle([500, 760, 580, GROUND + 80], fill=(110, 72, 40), outline=(40, 26, 14), width=6)
+    d.rectangle([498, 760, 582, GROUND + 20], fill=B.shade(B.BROWN, 0.6))
+    d.rectangle([504, 760, 576, GROUND + 20], fill=B.BROWN)
     bw, bh, by = 860 * clamp(k), 520, 480
     if bw > 10:
-        d.rounded_rectangle([540 - bw / 2, by - bh / 2, 540 + bw / 2, by + bh / 2], radius=36, fill=(246, 246, 240),
-                            outline=(28, 28, 36), width=14)
-        d.rounded_rectangle([540 - bw / 2 + 14, by - bh / 2 + 14, 540 + bw / 2 - 14, by - bh / 2 + 130], radius=24, fill=(220, 30, 50))
+        d.rounded_rectangle([540 - bw / 2, by - bh / 2, 540 + bw / 2, by + bh / 2], radius=30, fill=(246, 246, 240), outline=(110, 72, 40), width=20)
+        d.rounded_rectangle([540 - bw / 2 + 20, by - bh / 2 + 20, 540 + bw / 2 - 20, by - bh / 2 + 130], radius=20, fill=(220, 30, 50))
     if k > 0.95:
-        place(c, text_sprite("THE ONE RULE", 92, (255, 255, 255), 0), 540, by - bh / 2 + 72)
+        place(c, text_sprite("THE ONE RULE", 92, (255, 255, 255), 0), 540, by - bh / 2 + 76)
         if S.ci >= 1:
-            q = t - EV["rule"]
-            sc = 1 + 2.2 * (1 - out_cubic(q / 0.18)) if q < 0.18 else 1.0
-            place(c, text_sprite("NEVER\nWALK", 150, (225, 30, 50), 0), 540, by + 70, sc, angle=-5)
-            place(c, esp("🚶", 150), 190, by + 70, sc)
-            place(c, esp("🚶", 150), 890, by + 70, sc)
-            place(c, no_sign_parts(75)[1], 190, by + 70, sc)
-            place(c, no_sign_parts(75)[1], 890, by + 70, sc)
-    # flashing sirens
+            qq = t - EV["rule"]
+            sc = 1 + 2.2 * (1 - out_cubic(qq / 0.18)) if qq < 0.18 else 1.0
+            place(c, text_sprite("NEVER\nWALK", 150, (225, 30, 50), 0), 540, by + 74, sc, angle=-5)
+            for sx in (190, 890):
+                place(c, B.noob(120), sx, by + 80, sc)
+                place(c, no_sign_parts(75)[1], sx, by + 74, sc)
     flash = int(t * 6) % 2
-    place(c, esp("🚨", 150), 110, 250, angle=8 if flash else -8)
-    place(c, esp("🚨", 150), 970, 250, angle=-8 if flash else 8)
+    place(c, B.siren_light(150, flash, "red"), 110, 250, angle=8 if flash else -8)
+    place(c, B.siren_light(150, 1 - flash, "blue"), 970, 250, angle=-8 if flash else 8)
 
 
-TUMBLE = [(0.0, 1020, 140), (1.6, 1160, 100), (3.1, 940, 120)]
+TUMBLE = [(0.0, GROUND + 10, 140), (1.6, GROUND + 120, 100), (3.1, GROUND - 40, 120)]
 
 
 def sc_sidewalk(c, S):
@@ -733,109 +742,90 @@ def sc_sidewalk(c, S):
     d = ImageDraw.Draw(c)
     town(c, dusty=True)
     rng = random.Random(6)
-    for _ in range(14):  # weeds in the cracks
-        place(c, esp("🌿", rng.randint(60, 110)), rng.randint(40, 1040), GROUND + 28 + rng.randint(0, 60))
+    for _ in range(12):
+        place(c, B.weeds(rng.randint(50, 90)), rng.randint(40, 1040), GROUND + rng.randint(-20, 50))
     for k, (off, y, sz) in enumerate(TUMBLE):  # tumbleweeds
         x = ((t - off) * 260) % (W + 400) - 200
-        place(c, esp("🍂", sz), x, y + 12 * abs(math.sin(t * 4 + k)), angle=-t * 260)
-    place(c, esp("🕸️", 230), 90, 520)
-    place(c, esp("🕸️", 230), 990, 520)
-    # LED counter
-    d.rounded_rectangle([110, 330, 970, 730], radius=36, fill=(12, 12, 20), outline=(90, 90, 110), width=12)
+        place(c, B.tumbleweed(sz), x, y + 12 * abs(math.sin(t * 4 + k)), angle=-t * 260)
+    panel(c, (110, 330, 970, 730), fill=(12, 12, 20), alpha=1.0, r=26, outline=(90, 90, 110))
+    place(c, B.cobweb(230), 225, 445)
+    place(c, B.cobweb(230).transpose(Image.FLIP_LEFT_RIGHT), 855, 445)
     place(c, text_sprite("DAYS SINCE LAST STEP", 58, (255, 255, 255), 0), 540, 395)
-    q = clamp((S.t - LINE_T[4][0]) / (CH[4][0][1] - LINE_T[4][0]))
-    days = int(10950 * out_cubic(q))
+    qq = clamp((S.t - LINE_T[4][0]) / (CH[4][0][1] - LINE_T[4][0]))
+    days = int(10950 * out_cubic(qq))
     blink = 1 if (S.ci == 0 or int(t * 3) % 2 == 0) else 0
     place(c, text_sprite(f"{days:,}", 190, (255, 60, 50) if blink else (110, 30, 30), 0), 540, 560)
     if S.ci >= 1:
         z = out_back((t - CH[4][1][0]) / 0.25)
         place(c, text_sprite("0 STEPS", 124, RED, 14), 540, 880, z, angle=-5)
-        place(c, esp("👣", 110), 110, 880, z)
-        place(c, esp("👣", 110), 970, 880, z)
+        place(c, B.footprints(130), 110, 880, z)
+        place(c, B.footprints(130), 970, 880, z)
 
 
 def sc_gary(c, S):
     t = S.t
     d = ImageDraw.Draw(c)
     town(c, dusty=True)
-    gx, gy, gs = 330, GROUND - 235, 470
-    ci = S.ci
-    if ci == 0:
-        wob = math.sin(t * 7) * 3
-        place(c, shadow_sprite("🧍", gs), gx + wob, gy)
-        place(c, text_sprite("?", 240, YELLOW, 18), gx, gy - 340, 1 + 0.08 * math.sin(t * 9), angle=math.sin(t * 5) * 8)
+    gx, gh = 330, 470
+    top = GROUND + 10 - gh
+    if S.ci == 0:
+        avatar(c, gx + math.sin(t * 7) * 3, GROUND + 10, gh, face="", skin=DARK, shirt=DARK, pants=DARK)
+        place(c, text_sprite("?", 240, YELLOW, 18), gx, top - 110, 1 + 0.08 * math.sin(t * 9), angle=math.sin(t * 5) * 8)
     else:
-        k = out_back((t - CH[5][1][0]) / 0.3) if ci == 1 else 1
-        place(c, esp("🧍", gs), gx, gy)
+        avatar(c, gx, GROUND + 10, gh, "stand", face="smile")
+        k = out_back((t - CH[5][1][0]) / 0.3) if S.ci == 1 else 1
         if k > 0.02:
-            rounded_label(c, "GARY", gx, gy - 330, 90, (255, 255, 255), (36, 90, 230), 0, 56, scale=k, angle=-4)
-            if ci == 1:
-                place(c, esp("😐", 110 * k), gx, gy - 220, 1)
-    if ci == 2:
-        t0 = CH[5][2][0]
-        k = out_back((t - t0) / 0.3)
-        place(c, esp("📬", 330), 850, GROUND - 150, k)
-        place(c, esp("✨", 120), 700, GROUND - 330 + 12 * math.sin(t * 6), k, angle=t * 60)
-        place(c, esp("✨", 90), 980, GROUND - 330 + 12 * math.cos(t * 6), k, angle=-t * 60)
-        for (bx, by, r) in ((470, 640, 16), (530, 580, 26)):
+            rounded_label(c, "GARY", gx, top - 50, 90, (255, 255, 255), (36, 90, 230), 0, 56, scale=k, angle=-4)
+    if S.ci == 2:
+        k = out_back((t - CH[5][2][0]) / 0.3)
+        place(c, B.mailbox(330), 850, GROUND - 155, k)
+        sparkle(c, 700, GROUND - 330 + 12 * math.sin(t * 6), 50 * k, t)
+        sparkle(c, 985, GROUND - 330 + 12 * math.cos(t * 6), 36 * k, t)
+        for (bx, by, r) in ((548, 588, 14), (592, 546, 22)):
             d.ellipse([bx - r, by - r, bx + r, by + r], fill=(255, 255, 255))
         d.ellipse([600, 270, 930, 530], fill=(255, 255, 255))
         d.ellipse([570, 340, 770, 560], fill=(255, 255, 255))
-        place(c, esp("✉️", 150), 765, 405, angle=math.sin(t * 5) * 8)
+        place(c, B.envelope(150), 765, 405, angle=math.sin(t * 5) * 8)
 
 
 def sc_step(c, S):
     t = S.t
     town(c, dusty=True)
-    # tiny worried faces in hovering cars
-    fly_traffic(c, t * 0.12, SKY_SMALL)
-    rng = random.Random(13)
-    for k in range(9):
-        place(c, esp("😨", 80), 90 + rng.random() * 900 + 8 * math.sin(t * 6 + k), 300 + rng.random() * 330 + 6 * math.cos(t * 5 + k))
-    gx, gs = 540, 520
-    gy = GROUND - gs / 2 + 12
-    if S.ci == 0:
-        eye = -1
-    elif S.ci == 1:
-        eye = 1
-    else:
-        eye = 0
+    fly_traffic(c, t * 0.12, SKY_SMALL)  # hovering cars full of nervous drivers
+    gx, gh = 540, 520
+    top = GROUND + 10 - gh
     if S.ci < 2:
-        place(c, esp("🧍", gs), gx, gy)
+        avatar(c, gx, GROUND + 10, gh, "stand", face="blank")
         k = out_back(S.cp / 0.3)
-        sx = gx + eye * 140 * (1 - 0.0)
-        place(c, esp("👀", 140), sx, gy - gs / 2 - 70, k)
+        eye = -1 if S.ci == 0 else 1
+        place(c, B.eyes(150, eye), gx + eye * 140, top - 50, k)
     else:
-        q = S.cp
-        place(c, esp("🚶", gs), gx + 4 * math.sin(t * 40) * q, gy, angle=-4 * q)
-        reticle(c, gx + 120, GROUND + 40, t)
-        place(c, text_sprite("ONE STEP", 100, (255, 255, 255), 10), 540, 500, 1 + 0.25 * q ** 3)
+        qq = S.cp
+        avatar(c, gx + 4 * math.sin(t * 40) * qq, GROUND + 10, gh, "step", face="sweat", angle=-4 * qq)
+        reticle(c, gx + 120, GROUND + 50, t)
+        place(c, text_sprite("ONE STEP", 100, (255, 255, 255), 10), 540, 500, 1 + 0.25 * qq ** 3)
 
 
 @lru_cache(maxsize=1)
 def off_items():
     rng = random.Random(21)
-    items = ["🐕", "🍕", "☕", "📱", "🪴", "🎒", "🏀", "🪑", "🧸", "📦", "🐈", "🍔"]
-    return [(rng.choice(items), rng.randint(90, 170), rng.randint(70, 1010), GROUND - rng.randint(30, 160), rng.uniform(70, 230),
+    kinds = ["crate", "ball", "cone", "barrel"]
+    return [(rng.choice(kinds), rng.randint(90, 170), rng.randint(70, 1010), GROUND - rng.randint(30, 160), rng.uniform(70, 230),
              rng.uniform(-90, 90)) for _ in range(16)]
 
 
 def sc_off(c, S):
     t = S.t
-    d = ImageDraw.Draw(c)
-    q = t - EV["step"]
+    qq = t - EV["step"]
     town(c, dusty=True)
-    # the cars up top start to shake / drift as their engines rev
     fly_traffic(c, t * 0.3, SKY_CARS[:6])
-    # gary frozen mid-step, starting to float
-    place(c, esp("🚶", 430), 540, GROUND - 215 - 18 * clamp(q) ** 2 * 6, angle=-3 * q)
+    avatar(c, 540, GROUND + 10 - 108 * clamp(qq) ** 2, 430, "float", face="scared", angle=-3 * qq)
     for k in range(4):
-        shock_ring(c, 540, GROUND + 30, (q - k * 0.12) / 1.3, 1500, 12, (255, 255, 255))
-    for e, sz, x, y, vy, rot in off_items():
-        qq = max(0.0, q - 0.05)
-        place(c, esp(e, sz), x + 12 * math.sin(t * 2 + x), y - vy * qq * 1.6 - 40 * qq ** 2, angle=rot * qq)
-    # callback sign
-    d.rounded_rectangle([140, 300, 940, 560], radius=34, fill=(12, 12, 20), outline=(90, 90, 110), width=12)
+        shock_ring(c, 540, GROUND + 30, (qq - k * 0.12) / 1.3, 1500, 12, (255, 255, 255))
+    for kind, sz, x, y, vy, rot in off_items():
+        q2 = max(0.0, qq - 0.05)
+        place(c, B.prop(kind, sz), x + 12 * math.sin(t * 2 + x), y - vy * q2 * 1.6 - 40 * q2 ** 2, angle=rot * q2)
+    panel(c, (140, 300, 940, 560), fill=(12, 12, 20), alpha=1.0, r=26, outline=(90, 90, 110))
     place(c, text_sprite("DAYS SINCE LAST STEP", 52, (255, 255, 255), 0), 540, 360)
     place(c, text_sprite("0", 190, (255, 60, 50), 0), 540, 480, 1 + 0.07 * math.sin(t * 12))
     if S.ci == 1:
@@ -850,129 +840,103 @@ def sc_physics(c, S):
     shoot = EV["shoot"]
     if t < shoot:
         bob = 10 * math.sin(t * 4)
-        jit = 0.0
-        if S.ci == 2:
-            jit = 5 * math.sin(t * 60)
-        place(c, esp("🚗", 440), cx + jit, cy + bob)
-        # force diagram
-        eng = 220
-        grav = 220
+        jit = 5 * math.sin(t * 60) if S.ci == 2 else 0.0
+        place(c, veh("car", 500, 0, "scared" if S.ci == 2 else "smile", 1), cx + jit, cy + bob)
+        eng, grav = 220, 220
         if S.ci >= 1:
-            k = clamp((t - CH[8][1][0]) / 0.5)
-            grav = 220 * (1 - out_cubic(k))
-        arrow(d, cx, cy - 180 + bob, cx, cy - 180 - eng + bob, GREEN, w=30, head=80)
+            grav = 220 * (1 - out_cubic(clamp((t - CH[8][1][0]) / 0.5)))
+        arrow(d, cx, cy - 175 + bob, cx, cy - 175 - eng + bob, GREEN, w=30, head=80)
         place(c, text_sprite("ENGINE", 66, GREEN, 9), cx + 250, cy - 300)
         if grav > 24:
-            arrow(d, cx, cy + 150 + bob, cx, cy + 150 + grav + bob, RED, w=30, head=80)
-            place(c, text_sprite("GRAVITY", 66, RED, 9), cx + 250, cy + 300)
+            arrow(d, cx, cy + 215 + bob, cx, cy + 215 + grav + bob, RED, w=30, head=80)
+            place(c, text_sprite("GRAVITY", 66, RED, 9), cx + 250, cy + 340)
         else:
-            place(c, text_sprite("GRAVITY: 0", 78, YELLOW, 10), cx, cy + 300, 1 + 0.06 * math.sin(t * 12))
+            place(c, text_sprite("GRAVITY: 0", 78, YELLOW, 10), cx, cy + 340, 1 + 0.06 * math.sin(t * 12))
         if S.ci == 2:
-            place(c, text_sprite("NOTHING TO FIGHT", 54, (255, 255, 255), 8), cx, cy + 430)
+            place(c, text_sprite("NOTHING TO FIGHT", 54, (255, 255, 255), 8), cx, cy + 470)
     else:
-        q = t - shoot
-        y = cy - 3200 * q ** 2 - 40 * q
-        ang = 90 * out_cubic(q / 0.18)
-        place(c, esp("🔥", 260), cx, y + 250, angle=0)
-        place(c, esp("🚗", 440), cx, y, angle=ang)
+        qq = t - shoot
+        y = cy - 3200 * qq ** 2 - 40 * qq
+        rocket(c, veh("car", 500, 0, "shout", 1), cx, y, 90 * out_cubic(qq / 0.18), 500, 300)
         rng = random.Random(3)
         for _ in range(16):
             lx = rng.randint(60, 1020)
-            ly = (rng.randint(0, H) + q * 3600 * rng.uniform(0.6, 1.4)) % H
-            d.line([lx, ly, lx, ly + 190 * q + 20], fill=(255, 255, 255), width=5)
+            ly = (rng.randint(0, H) + qq * 3600 * rng.uniform(0.6, 1.4)) % H
+            d.line([lx, ly, lx, ly + 190 * qq + 20], fill=(255, 255, 255), width=5)
 
 
 def sc_launch(c, S):
     t = S.t
-    d = ImageDraw.Draw(c)
-    rng = random.Random(17)
-    # moon looms at the top
-    ms = 520 + 160 * clamp((t - EV["shoot"]) / 3.0)
-    place(c, esp("🌙", int(ms)), 800, 380)
-    sat = ((t * 140) % (W + 400)) - 200
-    place(c, esp("🛰️", 150), sat, 760, angle=-t * 40)
+    ms = int((520 + 160 * clamp((t - EV["shoot"]) / 3.0)) / 20) * 20
+    place(c, B.moon(ms), 800, 380)
+    place(c, B.satellite(150), ((t * 140) % (W + 400)) - 200, 760, angle=-t * 20)
     pl, ca, ma = EV["plane"], EV["cars"], EV["mayor"]
-    # planes
-    for k in range(6):
-        q = t - pl - 0.07 * k
-        if q > 0:
-            x = 120 + 150 * k
-            place(c, esp("✈️", 220), x + 30 * q, H + 150 - 3200 * q ** 1.7, angle=0)
-    # cars
-    for k in range(12):
-        q = t - ca - 0.05 * k
-        if q > 0:
-            x = 90 + (k * 83) % 900
-            y = H + 150 - 3000 * q ** 1.7
-            place(c, esp("🔥", 90), x, y + 80)
-            place(c, vsprite(CARS[k % len(CARS)], 170, 1), x, y, angle=90)
-    # mayor
-    q = t - ma
-    if q > 0:
-        hit = EV["moon"] - ma
-        if q < hit:
-            u = q / hit
+    for k in range(6):  # planes
+        qq = t - pl - 0.07 * k
+        if qq > 0:
+            rocket(c, veh("plane", 250, k, "scared", 1), 120 + 150 * k + 30 * qq, H + 150 - 3200 * qq ** 1.7, 78, 250, 150)
+    for k in range(12):  # cars
+        qq = t - ca - 0.05 * k
+        if qq > 0:
+            rocket(c, veh(GROUND_KINDS[k % 6], 190, k, "scared", 1), 90 + (k * 83) % 900, H + 150 - 3000 * qq ** 1.7, 90, 190, 120)
+    qq = t - ma  # the mayor
+    hit = EV["moon"] - ma
+    if qq > 0:
+        if qq < hit:
+            u = qq / hit
             x, y = 540 + 250 * u, H + 100 - (H + 100 - 440) * (u ** 1.4)
-            place(c, esp("🔥", 160), x - 50 * u, y + 160, angle=0)
-            place(c, vsprite("🚗", 300, 1), x, y, angle=70)
-            rounded_label(c, "MAYOR", x - 190, y + 10, 52, (255, 255, 255), (36, 90, 230), 0, 36, angle=8)
+            rocket(c, veh("car", 300, 1, "shout", 1), x, y, 70, 300, 180)
+            rounded_label(c, "MAYOR", x - 200, y + 10, 52, (255, 255, 255), (36, 90, 230), 0, 36, angle=8)
+            place(c, text_sprite("AAAAAAH", 90, (255, 255, 255), 10), 330, 760 + 10 * math.sin(t * 30), angle=-8)
         else:
-            qq = q - hit
-            place(c, esp("💥", int(620 * out_back(qq / 0.3) + 10)), 790, 440, alpha=1 - clamp((qq - 0.5) / 0.7))
-            place(c, vsprite("🚗", 300, 1), 790 + 200 * qq, 440 + 900 * qq ** 2 - 200 * qq, angle=70 - 700 * qq)
-            place(c, esp("😵", 90), 790 + 200 * qq, 440 + 900 * qq ** 2 - 200 * qq)
+            q2 = qq - hit
+            place(c, B.boom(int(620 * out_back(q2 / 0.3) / 40) * 40 + 40, 1), 790, 440, alpha=1 - clamp((q2 - 0.5) / 0.7))
+            place(c, veh("car", 300, 1, "dead", 1), 790 + 200 * q2, 440 + 900 * q2 ** 2 - 200 * q2, angle=70 - 700 * q2)
     if t >= EV["shoot"]:
         alt = int(((t - EV["shoot"]) ** 1.5) * 4000)
-        rounded_label(c, f"ALTITUDE: {alt:,} m", 540, 290, 54, (255, 255, 255), (20, 20, 30), 0, 40)
-    if S.ci == 2 and q > 0 and q < hit:
-        place(c, text_sprite("AAAAAAH", 90, (255, 255, 255), 10), 330, 760 + 10 * math.sin(t * 30), angle=-8)
+        rounded_label(c, f"ALTITUDE: {alt:,} m", 540, 290, 54, (255, 255, 255), (20, 22, 28), 0, 40)
 
 
 @lru_cache(maxsize=1)
 def fall_objects():
-    """(emoji, size, x, hit_time) -- wreckage that rains down when gravity returns."""
+    """(kind, size, x, hit_time) -- wreckage that rains down when gravity returns."""
     rng = random.Random(5)
-    kinds = CARS + ["🚁", "✈️", "🛩️", "🚌", "🚗", "🚕", "✈️", "🚙"]
-    return [(rng.choice(kinds), rng.randint(150, 250), rng.randint(90, 990), EV["fall"] + 0.4 + 0.12 * k + rng.random() * 0.25)
+    kinds = GROUND_KINDS + ["heli", "plane", "plane", "bus", "car", "taxi", "police", "fire"]
+    return [(rng.choice(kinds), rng.randint(190, 280), rng.randint(90, 990), EV["fall"] + 0.4 + 0.12 * k + rng.random() * 0.25)
             for k in range(14)]
+
+
+def ang_fall(k):
+    return ((k * 97) % 160) - 80 + (180 if k % 4 == 0 else 0)
 
 
 def sc_fall(c, S):
     t = S.t
-    d = ImageDraw.Draw(c)
     town(c, dusty=True)
-    objs = fall_objects()
     fall = EV["fall"]
-    # objects: hang in the air, then drop
-    for k, (e, sz, x, hit) in enumerate(objs):
+    for k, (kind, sz, x, hit) in enumerate(fall_objects()):
         y_hang = 200 + (k * 53) % 560
-        y_land = GROUND + 60 - sz * 0.15 - (k % 3) * 18
-        sp = vsprite(e, sz, 1 if k % 2 else -1)
+        y_land = GROUND + 10 - sz * 0.22 - (k % 3) * 18
+        d = 1 if k % 2 else -1
         if t < fall:
-            y = y_hang + 12 * math.sin(t * 2 + k)
-            ang = 14 * math.sin(t + k)
-            place(c, sp, x, y, angle=ang)
+            place(c, veh(kind, sz, k, "scared", d), x, y_hang + 12 * math.sin(t * 2 + k), angle=14 * math.sin(t + k))
         elif t < hit:
             u = (t - fall) / (hit - fall)
-            y = y_hang + (y_land - y_hang) * u * u
-            place(c, sp, x, y, angle=ang_fall(k) * u)
+            place(c, veh(kind, sz, k, "scared", d), x, y_hang + (y_land - y_hang) * u * u, angle=ang_fall(k) * u)
         else:
-            q = t - hit
-            bounce = 26 * abs(math.sin(q * 11)) * math.exp(-q * 4)
-            place(c, sp, x, y_land - bounce, angle=ang_fall(k))
-            if q < 0.55:
-                place(c, esp("💥", int(260 * out_back(q / 0.18) + 10)), x, y_land - 30, alpha=1 - clamp((q - 0.25) / 0.3))
-            elif q < 1.4:
-                place(c, esp("💨", 150), x - 90 * (q - 0.55), y_land - 60, alpha=1 - clamp((q - 0.55) / 0.8))
-    # Gary stands there in the middle of the carnage
-    gx, gs = 540, 400
+            qq = t - hit
+            bounce = 26 * abs(math.sin(qq * 11)) * math.exp(-qq * 4)
+            place(c, veh(kind, sz, k, "dead", d), x, y_land - bounce, angle=ang_fall(k))
+            if qq < 0.55:
+                place(c, B.boom(int(260 * out_back(qq / 0.18) / 20) * 20 + 20, k), x, y_land - 30, alpha=1 - clamp((qq - 0.25) / 0.3))
+            elif qq < 1.4:
+                place(c, B.puff(150), x - 90 * (qq - 0.55), y_land - 60, alpha=1 - clamp((qq - 0.55) / 0.8))
+    gx, gh = 540, 400
     if S.ci < 2:
-        place(c, esp("🧍", gs), gx, GROUND - gs / 2 + 18)
-        if t > fall + 0.2:
-            place(c, esp("😬", 100), gx, GROUND - gs - 10, 1)
+        avatar(c, gx, GROUND + 10, gh, "stand", face="sweat" if t > fall + 0.2 else "blank")
     else:
-        q = S.cp
-        place(c, esp("🚶", gs), gx + 3 * math.sin(t * 40) * q, GROUND - gs / 2 + 18, angle=-3 * q)
+        qq = S.cp
+        avatar(c, gx + 3 * math.sin(t * 40) * qq, GROUND + 10, gh, "step", face="sweat", angle=-3 * qq)
         reticle(c, gx + 100, GROUND + 50, t)
     if S.ci == 1:
         k = out_back((t - CH[10][1][0]) / 0.2)
@@ -981,15 +945,11 @@ def sc_fall(c, S):
         place(c, text_sprite("...", 140, (255, 255, 255), 14), 540, 500 + 10 * math.sin(t * 14))
 
 
-def ang_fall(k):
-    return ((k * 97) % 160) - 80 + (180 if k % 4 == 0 else 0)
-
-
 @lru_cache(maxsize=1)
 def yoyo_setup():
     rng = random.Random(9)
-    kinds = ["🚗", "🚕", "🚙", "🚓", "🚌", "🚑", "✈️", "🛩️", "🚁", "🚒", "🚗", "🚕"]
-    return [(k, 80 + (k * 86) % 920, rng.randint(150, 230), rng.uniform(3200, 5200), rng.randint(0, 1)) for k in range(len(kinds))], kinds
+    kinds = ["car", "taxi", "police", "ambulance", "bus", "fire", "plane", "heli", "car", "taxi", "police", "fire"]
+    return [(k, 80 + (k * 86) % 920, rng.randint(190, 260), rng.uniform(3200, 5200), rng.randint(0, 1)) for k in range(len(kinds))], kinds
 
 
 def yoyo_heights(t):
@@ -1003,8 +963,7 @@ def yoyo_heights(t):
     dt = 1 / 240
     tc = t0
     while tc < t:
-        off = grav_off(tc)
-        a = up if off else np.full(n, -2800.0)
+        a = up if grav_off(tc) else np.full(n, -2800.0)
         v = v + a * dt
         y = y + v * dt
         hit = y < 0
@@ -1017,68 +976,54 @@ def yoyo_heights(t):
 
 def sc_yoyo(c, S):
     t = S.t
-    d = ImageDraw.Draw(c)
     off = grav_off(t)
     town(c, dusty=True)
     meta, kinds = yoyo_setup()
-    hs = yoyo_heights(t)
-    for (k, x, sz, _, flip), h in zip(meta, hs):
-        sp = vsprite(kinds[k], sz, 1 if flip else -1)
-        place(c, sp, x, GROUND + 40 - sz * 0.2 - h, angle=12 * math.sin(h * 0.01 + k) + (4 if k % 2 else -4))
-    # Gary dancing like it's a rave
+    for (k, x, sz, _, flip), h in zip(meta, yoyo_heights(t)):
+        place(c, veh(kinds[k], sz, k, "shout", 1 if flip else -1, int(t * 8) % 2), x, GROUND + 20 - sz * 0.22 - h,
+              angle=12 * math.sin(h * 0.01 + k) + (4 if k % 2 else -4))
     bounce = 30 * abs(math.sin(t * 9))
-    place(c, esp("🕺", 440), 540, GROUND - 190 - (0 if not off else 50) - bounce, angle=math.sin(t * 9) * 6)
-    word = "OFF" if off else "ON"
-    # word slams on each toggle
+    avatar(c, 540, GROUND + 10 - (50 if off else 0) - bounce, 440, "dance", ph=t * 9, face="smile")
     last = max([te for te, _ in GOFF if te <= t] or [0])
     k = out_back((t - last) / 0.16)
     if S.ci < 4:
-        place(c, text_sprite(word, 440, YELLOW if off else (255, 255, 255), 30), 540, 520, max(0.01, k), angle=-6 if off else 6)
+        place(c, text_sprite("OFF" if off else "ON", 440, YELLOW if off else (255, 255, 255), 30), 540, 520, max(0.01, k), angle=-6 if off else 6)
     else:
         place(c, text_sprite("GAME", 200, YELLOW, 20), 540, 520, 1 + 0.05 * math.sin(t * 10), angle=-5)
-        place(c, esp("🎮", 200), 800, 700, angle=math.sin(t * 8) * 10)
 
 
 def sc_arrest(c, S):
     t = S.t
     d = ImageDraw.Draw(c)
     town(c, dusty=True)
-    # cops hovering with sirens
     cols = [(255, 40, 40), (40, 100, 255)]
+    faces = ["angry", "sweat", "angry"]
     for k, (x, y) in enumerate([(230, 400), (540, 330), (850, 400)]):
         yb = y + 12 * math.sin(t * 3 + k)
         flash = (int(t * 8) + k) % 2
-        d.ellipse([x - 125, yb - 125, x + 125, yb + 125], fill=mix_col((20, 10, 30), cols[flash], 0.35))
-        place(c, vsprite("🚓", 200, 1 if k != 1 else -1), x, yb)
-        place(c, esp("🚨", 66), x, yb - 88, angle=(15 if flash else -15))
-    # wrecked mayor car + mayor
-    place(c, vsprite("🚗", 230, 1), 220, GROUND + 10, angle=170)
-    place(c, esp("💨", 120), 140, GROUND - 120 - 20 * math.sin(t * 3))
-    place(c, esp("🤕", 150), 290, GROUND - 70 + 4 * math.sin(t * 12))
-    # gary, chilling (sunglasses on for the last beat)
-    gs, gx = 340, 760
-    gy = GROUND - gs / 2 + 10
-    place(c, esp("🧍", gs), gx, gy)
-    if S.ci >= 2:
-        k = out_back((t - CH[12][2][0]) / 0.25)
-        place(c, esp("😎", int(100 * k) + 2), gx, gy - gs / 2 + 52)
-    # speech bubbles
+        d.ellipse([x - 135, yb - 135, x + 135, yb + 135], fill=mix_col((120, 150, 190), cols[flash], 0.3))
+        place(c, veh("police", 220, 0, faces[k], 1 if k != 1 else -1, flash), x, yb)
+    # wrecked mayor car + bandaged mayor
+    place(c, veh("car", 260, 1, "dead", 1), 190, GROUND - 20, angle=170)
+    place(c, B.puff(130), 120, GROUND - 130 - 20 * math.sin(t * 3))
+    avatar(c, 340, GROUND + 10, 270, "stand", face="bandage", acc="tophat", shirt=B.BLACK, pants=B.BLACK)
+    place(c, text_sprite("MAYOR", 44, (255, 255, 255), 8), 340, GROUND - 330)
+    gs, gx = 340, 770
+    avatar(c, gx, GROUND + 10, gs, "stand", face="shades" if S.ci >= 2 else "smile")
     if S.ci == 0:
         k = out_back((t - CH[12][0][0]) / 0.2)
-        bubble(c, 340, 690, 580, 190, (290, GROUND - 190))
-        place(c, text_sprite("ARREST HIM!", 70, (200, 20, 40), 0), 340, 690, max(0.01, k), angle=math.sin(t * 30) * 2)
+        bubble(c, 340, 620, 580, 190, (340, GROUND - 375))
+        place(c, text_sprite("ARREST HIM!", 70, (200, 20, 40), 0), 340, 620, max(0.01, k), angle=math.sin(t * 30) * 2)
     elif S.ci == 1:
         k = out_back((t - CH[12][1][0]) / 0.25)
         bubble(c, 540, 650, 820, 200, (540, 480))
-        place(c, esp("🚶", 150), 290, 650, k)
+        place(c, B.noob(150), 290, 650, k)
         place(c, no_sign_parts(75)[1], 290, 650, k)
         place(c, text_sprite("= WALKING", 90, (20, 20, 30), 0), 650, 650, k)
-        place(c, esp("😰", 100), 540, 250 + 6 * math.sin(t * 20), k)
     else:
         k = out_back((t - CH[12][2][0]) / 0.25)
         bubble(c, 540, 650, 600, 190, (540, 480))
         place(c, text_sprite("...", 150, (20, 20, 30), 0), 540, 660, max(0.01, k))
-        place(c, esp("😰", 100), 540, 250 + 6 * math.sin(t * 20))
 
 
 def sc_mayor(c, S):
@@ -1087,25 +1032,18 @@ def sc_mayor(c, S):
     town(c, dusty=False)
     ph = ((t - LINE_T[13][0]) % BEAT) / BEAT
     lift = math.sin(math.pi * min(1, ph / 0.45)) if ph < 0.45 else 0.0
-    # red carpet
-    d.polygon([(380, GROUND + 20), (700, GROUND + 20), (900, H), (180, H)], fill=(200, 24, 44))
-    for yy in range(GROUND + 60, H, 110):
+    d.polygon([(390, GROUND - 20), (690, GROUND - 20), (930, H), (150, H)], fill=(200, 24, 44))
+    for yy in range(GROUND + 20, H, 110):
         d.line([(300, yy), (780, yy)], fill=(230, 60, 80), width=5)
-    # crowd in hovering cars, bobbing with every step
-    specs = [("🚗", 130, 520), ("🚕", 330, 500), ("🚁", 540, 480), ("🚌", 750, 500), ("🚙", 950, 520), ("🚑", 170, 720), ("🚓", 910, 720)]
-    faces = ["😭", "🙏", "😍", "😭", "🥹", "🙏", "😭"]
-    for k, ((e, x, y), f) in enumerate(zip(specs, faces)):
-        yy = y - 40 * lift - 8 * math.sin(t * 2 + k)
-        place(c, vsprite(e, 170, 1 if k % 2 else -1), x, yy)
-        place(c, esp(f, 76), x, yy - 98)
-    # Gary struts
-    gs = 440
-    gx, gy = 540, GROUND - gs / 2 + 40 - 24 * lift
-    place(c, esp("🚶", gs), gx, gy, angle=-4 * (1 if ph < 0.5 else -1))
-    place(c, esp("👑", 160), gx - 8, gy - gs / 2 - 20 + 4 * math.sin(t * 6), angle=-8)
-    # banner
+    specs = [("car", 130, 520), ("taxi", 330, 500), ("heli", 540, 470), ("bus", 750, 500), ("police", 950, 520),
+             ("ambulance", 170, 720), ("fire", 910, 720)]
+    faces = ["cry", "heart", "cry", "heart", "cry", "heart", "cry"]
+    for k, ((kind, x, y), f) in enumerate(zip(specs, faces)):
+        place(c, veh(kind, 190, k, f, 1 if k % 2 else -1, 0), x, y - 40 * lift - 8 * math.sin(t * 2 + k))
+    avatar(c, 540, GROUND + 10 - 24 * lift, 450, "walk", ph=math.pi * (t - LINE_T[13][0]) / BEAT, face="smile", acc="crown")
     k = out_back((t - CH[13][0][0] - 0.1) / 0.3)
-    rounded_label(c, "MAYOR GARY", 540, 320, 104, (255, 255, 255), (36, 90, 230), 0, 70, scale=max(0.01, k) * (1 + 0.03 * math.sin(t * 8)), angle=-3)
+    rounded_label(c, "MAYOR GARY", 540, 320, 104, (255, 255, 255), (36, 90, 230), 0, 70,
+                  scale=max(0.01, k) * (1 + 0.03 * math.sin(t * 8)), angle=-3)
     rng = random.Random(14)
     for i in range(34):  # confetti
         x = rng.randint(30, 1050)
@@ -1117,14 +1055,13 @@ def sc_mayor(c, S):
 
 def sc_cta(c, S):
     t = S.t
-    place(c, esp("👟", 520), 540, 560, angle=math.sin(t * 6) * 14, scale=1 + 0.04 * math.sin(t * 9))
-    k = 1 + 0.07 * math.sin(t * 8)
-    rounded_label(c, "+ FOLLOW", 540, 1000, 120, (255, 255, 255), (255, 40, 90), 0, 60, scale=k)
+    avatar(c, 540, 880, 560, "dance", ph=t * 7, face="shades", acc="crown", angle=math.sin(t * 6) * 4)
+    rounded_label(c, "+ FOLLOW", 540, 1040, 120, (255, 255, 255), (255, 40, 90), 0, 60, scale=1 + 0.07 * math.sin(t * 8))
     rng = random.Random(9)
     for i in range(10):
         x = rng.randint(80, 1000)
         y = 1900 - ((t * 220 * rng.uniform(0.6, 1.3) + rng.randint(0, 1800)) % 1900)
-        place(c, esp("💖", 80), x + 25 * math.sin(t * 2 + i), y)
+        place(c, B.heart(80), x + 25 * math.sin(t * 2 + i), y)
 
 
 SCENES = dict(hook=sc_hook, nowalk=sc_nowalk, traffic=sc_traffic, rule=sc_rule, sidewalk=sc_sidewalk, gary=sc_gary,
@@ -1193,14 +1130,13 @@ def scene_zoom(s):
 def render_frame(i):
     t = i / FPS
     s = find_state(t)
-    if s.scene == "yoyo":
-        c1, c2 = BG_YOYO[grav_off(t)]
-    else:
-        c1, c2 = BGS[s.scene]
-    sd, sp = STAR_FX.get(s.scene, (-1, 1.0))
-    if s.scene == "physics" and t >= EV["shoot"]:
-        sd, sp = 1, 1 + 14 * clamp((t - EV["shoot"]) / 0.8)
-    img = make_bg(s, c1, c2, star_dir=sd, speed=sp)
+    top, bot = SKY_YOYO[grav_off(t)] if s.scene == "yoyo" else SKY[s.scene]
+    space, sd, sp = 0.0, -1, 1.0
+    if s.scene == "physics" and t >= EV["shoot"]:  # the car punches out of the atmosphere
+        space, sd, sp = clamp((t - EV["shoot"]) / 0.5), 1, 1 + 14 * clamp((t - EV["shoot"]) / 0.8)
+    elif s.scene == "launch":
+        space, sd, sp = 1.0, 1, 7.0
+    img = B.sky_frame(t, top, bot, space, sd, sp)
     SCENES[s.scene](img, s)
 
     zoom, shx, shy, flash, chroma = scene_zoom(s), 0.0, 0.0, 0.0, 0
@@ -1226,9 +1162,15 @@ def render_frame(i):
     # status pill (gravity state)
     if 1 <= s.line <= 13:
         off = grav_off(t)
-        col = (225, 30, 55) if off else (30, 170, 90)
-        rounded_label(img, "GRAVITY: OFF" if off else "GRAVITY: ON", 540, 150, 54, (255, 255, 255), col, 0, 44,
-                      scale=1 + 0.03 * math.sin(t * 10))
+        a = text_sprite("GRAVITY:", 50, (255, 255, 255), 0)
+        b = text_sprite("OFF" if off else "ON", 50, (255, 80, 90) if off else (90, 230, 130), 0)
+        pill = Image.new("RGBA", (a.width + b.width + 96, 92), (0, 0, 0, 0))
+        pd = ImageDraw.Draw(pill)
+        pd.rounded_rectangle([0, 0, pill.width - 1, 91], radius=18, fill=(26, 28, 34, 235), outline=(255, 255, 255, 70), width=3)
+        pd.rounded_rectangle([14, 22, 40, 70], radius=6, fill=(225, 30, 55) if off else (40, 180, 90))
+        pill.alpha_composite(a, (52, 22))
+        pill.alpha_composite(b, (52 + a.width, 22))
+        place(img, pill, 540, 150, 1 + 0.03 * math.sin(t * 10))
 
     # captions
     if s.in_chunk and t < LINE_T[s.line][1] + 0.12:
