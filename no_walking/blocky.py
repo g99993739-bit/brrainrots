@@ -7,10 +7,11 @@ and downsampled for anti-aliasing, and are cached, so per-frame cost is just a p
 """
 import math
 import random
+from collections import namedtuple
 from functools import lru_cache
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 K = 2  # supersampling factor
 W, H = 1080, 1920
@@ -102,6 +103,44 @@ def rot_layer(pen, deg, pivot):
 
 
 # --------------------------------------------------------------------------
+# Looks: what an avatar wears.  Hashable, so sprites are cached per look.
+# --------------------------------------------------------------------------
+Look = namedtuple("Look", "skin shirt pants hair hair_col hat hat_col pattern shirt2 shoes sleeves logo stache",
+                  defaults=(YELLOW, BLUE, GREEN, "", (100, 60, 30), "", RED, "", WHITE, None, "", "", None))
+CLASSIC = Look()  # the classic "noob"
+
+SKINS = [(245, 205, 48), (255, 220, 185), (238, 190, 150), (205, 145, 105), (160, 102, 66), (112, 72, 46)]
+FUN_SKINS = [(255, 160, 205), (140, 205, 255), (160, 230, 130), (190, 160, 255)]
+BRIGHT = [(255, 70, 120), (60, 200, 255), (130, 230, 70), (255, 150, 30), (160, 90, 240), (240, 50, 50), (255, 220, 40),
+          (30, 210, 180), (250, 250, 250), (45, 45, 55), (255, 120, 200), (80, 120, 255)]
+PANTS = [(40, 70, 160), (30, 30, 40), (120, 80, 50), (190, 190, 200), (255, 90, 140), (60, 160, 90), (140, 100, 220), (240, 200, 60)]
+HAIR_COLS = [(30, 25, 25), (100, 60, 30), (240, 210, 100), (210, 80, 30), (255, 110, 190), (70, 140, 255), (150, 80, 230),
+             (60, 200, 120), (245, 245, 245)]
+HAIRS = ["short", "spiky", "long", "bun", "afro", "mohawk", "pony", "short", "long", ""]
+HATS = ["", "", "", "cap", "beanie", "headphones", "bow", "party"]
+PATTERNS = ["", "stripes", "hoodie", "split", "logo", "overalls", ""]
+SLEEVES = ["", "short", "long"]
+SHOES = [WHITE, (30, 30, 36), (240, 60, 60), (60, 120, 255), (255, 200, 40)]
+FONT_PATH = "/usr/share/fonts/opentype/inter/Inter-Black.otf"
+
+
+def random_look(seed):
+    """A deterministic, colourful random avatar outfit."""
+    r = random.Random(seed * 7919 + 17)
+    skin = r.choice(FUN_SKINS) if r.random() < 0.2 else r.choice(SKINS)
+    shirt = r.choice(BRIGHT)
+    hair = r.choice(HAIRS)
+    hat = r.choice(HATS)
+    if hat in ("cap", "beanie") and hair in ("afro", "bun", "mohawk", "spiky"):
+        hair = "short"
+    if hat == "bow" and not hair:
+        hat = ""
+    return Look(skin=skin, shirt=shirt, pants=r.choice(PANTS), hair=hair, hair_col=r.choice(HAIR_COLS), hat=hat,
+                hat_col=r.choice(BRIGHT), pattern=r.choice(PATTERNS), shirt2=r.choice([c for c in BRIGHT if c != shirt]),
+                shoes=r.choice(SHOES), sleeves=r.choice(SLEEVES))
+
+
+# --------------------------------------------------------------------------
 # Faces / avatars
 # --------------------------------------------------------------------------
 def draw_face(p, x0, y0, w, h, face):
@@ -182,72 +221,173 @@ def draw_face(p, x0, y0, w, h, face):
     # "" -> no face (silhouette)
 
 
-def _head(p, x0, y0, w, h, face, skin):
-    p.part((x0, y0, x0 + w, y0 + h), skin, r=w * 0.26)
+def _hair_back(p, x0, y0, w, h, look):
+    st, hc = look.hair, look.hair_col
+    if st == "long":
+        p.part((x0 - w * 0.1, y0 + h * 0.05, x0 + w * 1.1, y0 + h * 1.25), hc, r=w * 0.2)
+    elif st == "afro":
+        p.ellipse((x0 - w * 0.3, y0 - h * 0.34, x0 + w * 1.3, y0 + h * 0.86), hc, shade(hc, 0.6), w * 0.03)
+    elif st == "bun":
+        p.ellipse((x0 + w * 0.3, y0 - h * 0.4, x0 + w * 0.7, y0 - h * 0.02), hc, shade(hc, 0.6), w * 0.03)
+    elif st == "pony":
+        p.part((x0 + w * 0.92, y0 + h * 0.15, x0 + w * 1.22, y0 + h * 1.0), hc, r=w * 0.12)
+
+
+def _hair_front(p, x0, y0, w, h, look):
+    st, hc = look.hair, look.hair_col
+    if st in ("short", "long", "bun", "pony", "spiky", "afro"):
+        p.part((x0 - w * 0.04, y0 - h * 0.07, x0 + w * 1.04, y0 + h * 0.27), hc, r=w * 0.22)
+    if st == "short":
+        p.rect((x0 + w * 0.06, y0 + h * 0.18, x0 + w * 0.46, y0 + h * 0.33), hc, r=w * 0.05)
+    elif st == "long":
+        p.rect((x0 - w * 0.06, y0 + h * 0.1, x0 + w * 0.13, y0 + h * 0.95), hc, r=w * 0.04)
+        p.rect((x0 + w * 0.87, y0 + h * 0.1, x0 + w * 1.06, y0 + h * 0.95), hc, r=w * 0.04)
+    elif st == "spiky":
+        for k in range(5):
+            bx = x0 + w * (0.0 + 0.22 * k)
+            p.poly([(bx - w * 0.04, y0 + h * 0.05), (bx + w * 0.09, y0 - h * (0.42 if k % 2 else 0.3)), (bx + w * 0.22, y0 + h * 0.05)],
+                   hc, shade(hc, 0.6), w * 0.02)
+    elif st == "mohawk":
+        p.part((x0 + w * 0.36, y0 - h * 0.45, x0 + w * 0.64, y0 + h * 0.18), hc, r=w * 0.06)
+
+
+def _hat(p, x0, y0, w, h, look):
+    hat, hc = look.hat, look.hat_col
+    if hat == "cap":
+        p.part((x0 - w * 0.05, y0 - h * 0.2, x0 + w * 1.05, y0 + h * 0.2), hc, r=w * 0.3)
+        p.part((x0 - w * 0.14, y0 + h * 0.12, x0 + w * 1.14, y0 + h * 0.25), shade(hc, 0.8), r=w * 0.05)
+        p.ellipse((x0 + w * 0.44, y0 - h * 0.26, x0 + w * 0.56, y0 - h * 0.14), shade(hc, 0.8))
+    elif hat == "beanie":
+        p.part((x0 - w * 0.05, y0 - h * 0.22, x0 + w * 1.05, y0 + h * 0.3), hc, r=w * 0.35)
+        p.part((x0 - w * 0.07, y0 + h * 0.13, x0 + w * 1.07, y0 + h * 0.31), shade(hc, 0.8), r=w * 0.06)
+        p.ellipse((x0 + w * 0.38, y0 - h * 0.42, x0 + w * 0.62, y0 - h * 0.18), WHITE, shade(WHITE, 0.7), w * 0.02)
+    elif hat == "headphones":
+        p.arc((x0 - w * 0.12, y0 - h * 0.28, x0 + w * 1.12, y0 + h * 0.9), 180, 360, shade(hc, 0.7), w * 0.09)
+        p.part((x0 - w * 0.2, y0 + h * 0.28, x0 + w * 0.06, y0 + h * 0.72), hc, r=w * 0.08)
+        p.part((x0 + w * 0.94, y0 + h * 0.28, x0 + w * 1.2, y0 + h * 0.72), hc, r=w * 0.08)
+    elif hat == "party":
+        p.poly([(x0 + w * 0.25, y0 + h * 0.05), (x0 + w * 0.5, y0 - h * 0.8), (x0 + w * 0.75, y0 + h * 0.05)], hc, shade(hc, 0.6), w * 0.02)
+        p.line([(x0 + w * 0.36, y0 - h * 0.3), (x0 + w * 0.64, y0 - h * 0.3)], YELLOW, w * 0.06)
+        p.ellipse((x0 + w * 0.42, y0 - h * 0.92, x0 + w * 0.58, y0 - h * 0.76), YELLOW)
+    elif hat == "bow":
+        cx, cy = x0 + w * 0.82, y0 + h * 0.02
+        p.poly([(cx, cy), (cx - w * 0.24, cy - h * 0.16), (cx - w * 0.24, cy + h * 0.16)], hc, shade(hc, 0.6), w * 0.02)
+        p.poly([(cx, cy), (cx + w * 0.24, cy - h * 0.16), (cx + w * 0.24, cy + h * 0.16)], hc, shade(hc, 0.6), w * 0.02)
+        p.ellipse((cx - w * 0.07, cy - h * 0.07, cx + w * 0.07, cy + h * 0.07), shade(hc, 0.8))
+    elif hat == "police":
+        navy = (30, 42, 96)
+        p.part((x0 - w * 0.07, y0 - h * 0.24, x0 + w * 1.07, y0 + h * 0.18), navy, r=w * 0.1)
+        p.rect((x0 - w * 0.07, y0 + h * 0.06, x0 + w * 1.07, y0 + h * 0.16), (20, 20, 26))
+        p.part((x0 - w * 0.12, y0 + h * 0.14, x0 + w * 1.12, y0 + h * 0.25), (20, 20, 26), r=w * 0.04)
+        p.ellipse((x0 + w * 0.4, y0 - h * 0.16, x0 + w * 0.6, y0 + h * 0.04), (255, 205, 40), shade((255, 205, 40), 0.6), w * 0.02)
+    elif hat == "crown":
+        gold = (255, 205, 40)
+        top = y0 + h * 0.04
+        p.part((x0 - w * 0.02, top - h * 0.25, x0 + w * 1.02, top + h * 0.02), gold)
+        for k, dx in enumerate((0.13, 0.5, 0.87)):
+            p.poly([(x0 + w * (dx - 0.15), top - h * 0.25), (x0 + w * dx, top - h * (0.8 if k == 1 else 0.62)),
+                    (x0 + w * (dx + 0.15), top - h * 0.25)], gold, shade(gold, 0.6), w * 0.025)
+        p.ellipse((x0 + w * 0.43, top - h * 0.2, x0 + w * 0.57, top - h * 0.06), (220, 40, 60))
+    elif hat == "tophat":
+        top = y0 + h * 0.06
+        p.part((x0 - w * 0.15, top - h * 0.1, x0 + w * 1.15, top + h * 0.05), (30, 30, 34))
+        p.part((x0 + w * 0.1, top - h * 0.8, x0 + w * 0.9, top - h * 0.07), (30, 30, 34))
+        p.rect((x0 + w * 0.1, top - h * 0.25, x0 + w * 0.9, top - h * 0.13), (196, 40, 28))
+
+
+def _head(p, x0, y0, w, h, face, look):
+    _hair_back(p, x0, y0, w, h, look)
+    p.part((x0, y0, x0 + w, y0 + h), look.skin, r=w * 0.26)
+    _hair_front(p, x0, y0, w, h, look)
     if face:
         draw_face(p, x0 + w * 0.06, y0 + h * 0.06, w * 0.88, h * 0.88, face)
+    if look.stache:
+        p.rect((x0 + w * 0.27, y0 + h * 0.6, x0 + w * 0.73, y0 + h * 0.7), look.stache, r=h * 0.05)
+    _hat(p, x0, y0, w, h, look)
 
 
-@lru_cache(maxsize=256)
-def head_raw(sz, face, skin=YELLOW):
-    """2x RGBA head image, for dropping into vehicle windows."""
-    p = Pen(sz, sz)
-    _head(p, 0, 0, sz, sz, face, skin)
+HEAD_OX, HEAD_OY = 0.45, 0.85  # where the head box sits inside a head sprite (fractions of its size)
+
+
+@lru_cache(maxsize=512)
+def head_raw(sz, face, look=CLASSIC):
+    """2x RGBA head (with hair/hat room around it), for dropping into vehicle windows."""
+    p = Pen(sz * 1.9, sz * 2.1)
+    _head(p, sz * HEAD_OX, sz * HEAD_OY, sz, sz * 0.96, face, look)
     return p.im
 
 
-@lru_cache(maxsize=256)
-def head(sz, face, skin=YELLOW):
-    p = Pen(sz, sz)
-    _head(p, 0, 0, sz, sz, face, skin)
-    return p.done()
+NOOB_HEADROOM = 1.1  # avatar units of empty space above the head (for hats and tall hair)
 
 
-@lru_cache(maxsize=2048)
-def noob(h, la=0, ra=0, ll=0, rl=0, face="smile", skin=YELLOW, shirt=BLUE, pants=GREEN, acc="", lift_l=0.0, lift_r=0.0):
+@lru_cache(maxsize=4096)
+def noob(h, look=CLASSIC, face="smile", la=0, ra=0, ll=0, rl=0, lift_l=0.0, lift_r=0.0):
     """R6 avatar, front view.  la/ra/ll/rl = outward swing in degrees; lift_* = leg raise in avatar units."""
     u = h / 5.2
-    Wd = 6.6 * u
-    extra = 1.0 * u if acc else 0.0
+    Wd = 6.8 * u
+    extra = NOOB_HEADROOM * u
     Hd = h + extra + 0.4 * u
     cx = Wd / 2
     y_head = extra
     y_torso = y_head + 1.2 * u
     y_legs = y_torso + 2 * u
+    shirt, s2 = look.shirt, look.shirt2
     p = Pen(Wd, Hd)
-    for side in (-1, 1):  # legs
+    for side in (-1, 1):  # legs (+ shoes)
         ang, lift = (ll, lift_l) if side < 0 else (rl, lift_r)
         x0 = cx - u if side < 0 else cx
         layer = Pen(Wd, Hd)
-        layer.part((x0, y_legs - 0.1 * u - lift * u, x0 + u, y_legs + 2 * u - lift * u), pants, r=u * 0.05)
+        y0, y1 = y_legs - 0.1 * u - lift * u, y_legs + 2 * u - lift * u
+        layer.part((x0, y0, x0 + u, y1), look.pants, r=u * 0.05)
+        if look.shoes:
+            layer.part((x0, y1 - 0.38 * u, x0 + u, y1), look.shoes, r=u * 0.08)
         p.im.alpha_composite(rot_layer(layer, -ang if side < 0 else ang, (x0 + u / 2, y_legs)))
-    p.part((cx - u, y_torso, cx + u, y_legs + 0.04 * u), shirt, r=u * 0.05)
-    for side in (-1, 1):  # arms
+    tx0, ty0, tx1, ty1 = cx - u, y_torso, cx + u, y_legs + 0.04 * u
+    p.part((tx0, ty0, tx1, ty1), shirt, r=u * 0.05)
+    pat = look.pattern
+    if pat == "stripes":
+        for k in range(3):
+            y = ty0 + u * (0.32 + 0.56 * k)
+            p.rect((tx0 + u * 0.06, y, tx1 - u * 0.06, y + u * 0.22), s2)
+    elif pat == "split":
+        p.rect((cx, ty0 + u * 0.06, tx1 - u * 0.06, ty1 - u * 0.1), s2)
+    elif pat == "hoodie":
+        p.rect((tx0 + u * 0.06, ty0 + u * 0.05, tx1 - u * 0.06, ty0 + u * 0.24), shade(shirt, 0.78))
+        for sx in (-0.22, 0.22):
+            p.line([(cx + sx * u, ty0 + u * 0.22), (cx + sx * u * 1.15, ty0 + u * 0.85)], s2, u * 0.07)
+        p.part((cx - 0.62 * u, ty0 + 1.28 * u, cx + 0.62 * u, ty0 + 1.85 * u), shade(shirt, 0.82))
+    elif pat == "overalls":
+        for sx in (-0.75, 0.5):
+            p.rect((cx + sx * u, ty0, cx + (sx + 0.25) * u, ty0 + 1.1 * u), look.pants)
+        p.part((cx - 0.66 * u, ty0 + 0.9 * u, cx + 0.66 * u, ty1), look.pants)
+    elif pat == "suit":
+        p.poly([(cx - 0.42 * u, ty0 + 0.04 * u), (cx + 0.42 * u, ty0 + 0.04 * u), (cx, ty0 + 0.95 * u)], WHITE)
+        p.poly([(cx - 0.09 * u, ty0 + 0.08 * u), (cx + 0.09 * u, ty0 + 0.08 * u), (cx + 0.14 * u, ty0 + 0.78 * u),
+                (cx, ty0 + 0.95 * u), (cx - 0.14 * u, ty0 + 0.78 * u)], RED)
+        for k in range(2):
+            p.ellipse((cx + 0.32 * u, ty0 + (1.15 + 0.4 * k) * u, cx + 0.44 * u, ty0 + (1.27 + 0.4 * k) * u), (255, 205, 40))
+    elif pat == "logo" and not look.logo:
+        r = 0.42 * u
+        sc_, sy = cx, ty0 + 0.95 * u
+        p.poly([(sc_ + r * math.cos(math.pi / 2 + k * math.pi / 5) * (1 if k % 2 == 0 else 0.45),
+                 sy - r * math.sin(math.pi / 2 + k * math.pi / 5) * (1 if k % 2 == 0 else 0.45)) for k in range(10)], s2)
+    if look.logo:
+        try:
+            f = ImageFont.truetype(FONT_PATH, int(1.0 * u * K))
+        except OSError:
+            f = ImageFont.load_default()
+        p.d.text((cx * K, (ty0 + 1.0 * u) * K), look.logo, font=f, fill=s2, anchor="mm")
+    for side in (-1, 1):  # arms (+ sleeves)
         ang = la if side < 0 else ra
         x0 = cx - 2 * u if side < 0 else cx + u
         layer = Pen(Wd, Hd)
-        layer.part((x0, y_torso, x0 + u, y_torso + 2 * u), skin, r=u * 0.05)
+        layer.part((x0, y_torso, x0 + u, y_torso + 2 * u), look.skin, r=u * 0.05)
+        if look.sleeves:
+            sl = 1.6 if look.sleeves == "long" else 0.75
+            layer.part((x0, y_torso, x0 + u, y_torso + sl * u), shirt, r=u * 0.05)
         p.im.alpha_composite(rot_layer(layer, -ang if side < 0 else ang, (x0 + u / 2, y_torso + 0.15 * u)))
-    _head(p, cx - 0.62 * u, y_head, 1.24 * u, 1.2 * u, face, skin)
-    if acc == "crown":
-        gold = (255, 205, 40)
-        top = y_head + 0.04 * u
-        p.part((cx - 0.6 * u, top - 0.3 * u, cx + 0.6 * u, top + 0.02 * u), gold)
-        for k, dx in enumerate((-0.45, 0.0, 0.45)):
-            p.poly([(cx + dx * u - 0.18 * u, top - 0.3 * u), (cx + dx * u, top - (0.95 if k == 1 else 0.75) * u),
-                    (cx + dx * u + 0.18 * u, top - 0.3 * u)], gold, shade(gold, 0.6), u * 0.03)
-        p.ellipse((cx - 0.08 * u, top - 0.24 * u, cx + 0.08 * u, top - 0.08 * u), (220, 40, 60))
-    elif acc == "tophat":
-        top = y_head + 0.06 * u
-        p.part((cx - 0.8 * u, top - 0.12 * u, cx + 0.8 * u, top + 0.06 * u), (30, 30, 34))
-        p.part((cx - 0.5 * u, top - 0.95 * u, cx + 0.5 * u, top - 0.08 * u), (30, 30, 34))
-        p.rect((cx - 0.5 * u, top - 0.3 * u, cx + 0.5 * u, top - 0.15 * u), (196, 40, 28))
+    _head(p, cx - 0.62 * u, y_head, 1.24 * u, 1.2 * u, face, look)
     return p.done()
-
-
-def silhouette(h):
-    dark = (10, 10, 24)
-    return noob(h, face="", skin=dark, shirt=dark, pants=dark)
 
 
 # --------------------------------------------------------------------------
@@ -265,19 +405,22 @@ def _thruster(p, cx, y, hw):
     p.poly([(cx - hw * 0.45, y + hw * 0.55), (cx, y + hw * 1.7), (cx + hw * 0.45, y + hw * 0.55)], (230, 255, 255))
 
 
-def _pilot(p, face, cx, cy, sz):
+def _pilot(p, face, cx, cy, sz, look):
     if face:
-        p.blit(head_raw(max(6, int(sz)), face), cx - sz / 2, cy - sz / 2)
+        sz = max(6, int(sz))
+        p.blit(head_raw(sz, face, look), cx - sz * (HEAD_OX + 0.5), cy - sz * (HEAD_OY + 0.48))
 
 
 @lru_cache(maxsize=512)
-def vehicle(kind, w, color=0, pilot="", siren=0):
+def vehicle(kind, w, color=0, pilot="", siren=0, look=CLASSIC):
     w = int(w)
     col = CAR_COLORS[color % len(CAR_COLORS)]
+    if kind == "police":
+        look = look._replace(hat="police", hair="short" if look.hair in ("afro", "bun", "mohawk", "spiky") else look.hair)
     if kind == "plane":
-        return _plane(w, col, pilot)
+        return _plane(w, col, pilot, look)
     if kind == "heli":
-        return _heli(w, col, pilot)
+        return _heli(w, col, pilot, look)
     p = Pen(w, w * 0.8)
     f = lambda *v: [x * w for x in v]  # noqa: E731
     wheels = (0.25, 0.75)
@@ -287,7 +430,7 @@ def vehicle(kind, w, color=0, pilot="", siren=0):
         for i in range(6):
             p.part(f(0.05 + 0.135 * i, 0.20, 0.135 + 0.135 * i, 0.34), GLASS)
         p.part(f(0.88, 0.20, 0.985, 0.36), GLASS)
-        _pilot(p, pilot, w * 0.935, w * 0.29, w * 0.12)
+        _pilot(p, pilot, w * 0.935, w * 0.29, w * 0.12, look)
         p.rect(f(0.0, 0.43, 1.0, 0.46), BLACK)
         p.part(f(0.0, 0.47, 1.0, 0.53), DGREY)
         wheels = (0.2, 0.8)
@@ -295,7 +438,7 @@ def vehicle(kind, w, color=0, pilot="", siren=0):
         p.part(f(0.02, 0.14, 0.78, 0.52), WHITE, r=w * 0.02)
         p.part(f(0.78, 0.26, 0.98, 0.52), WHITE, r=w * 0.03)
         p.part(f(0.81, 0.30, 0.95, 0.40), GLASS)
-        _pilot(p, pilot, w * 0.88, w * 0.35, w * 0.10)
+        _pilot(p, pilot, w * 0.88, w * 0.35, w * 0.10, look)
         p.rect(f(0.02, 0.43, 0.98, 0.48), RED)
         p.rect(f(0.30, 0.27, 0.50, 0.31), RED)
         p.rect(f(0.38, 0.19, 0.42, 0.39), RED)
@@ -306,7 +449,7 @@ def vehicle(kind, w, color=0, pilot="", siren=0):
         p.part(f(0.02, 0.24, 0.66, 0.52), RED)
         p.part(f(0.66, 0.12, 0.98, 0.52), RED, r=w * 0.02)
         p.part(f(0.76, 0.17, 0.94, 0.32), GLASS)
-        _pilot(p, pilot, w * 0.85, w * 0.245, w * 0.13)
+        _pilot(p, pilot, w * 0.85, w * 0.245, w * 0.13, look)
         p.rect(f(0.02, 0.38, 0.66, 0.43), WHITE)
         p.part(f(0.06, 0.15, 0.62, 0.21), GREY)
         for i in range(8):
@@ -320,7 +463,7 @@ def vehicle(kind, w, color=0, pilot="", siren=0):
                shade(body, 0.95), shade(body, 0.55), w * 0.012)
         p.poly([(w * 0.26, w * 0.295), (w * 0.335, w * 0.14), (w * 0.495, w * 0.14), (w * 0.495, w * 0.295)], GLASS)
         p.poly([(w * 0.515, w * 0.295), (w * 0.515, w * 0.14), (w * 0.665, w * 0.14), (w * 0.745, w * 0.295)], GLASS)
-        _pilot(p, pilot, w * 0.60, w * 0.205, w * 0.14)
+        _pilot(p, pilot, w * 0.60, w * 0.205, w * 0.14, look)
         p.rect(f(0.935, 0.34, 0.985, 0.41), (255, 240, 150))
         p.rect(f(0.015, 0.34, 0.065, 0.41), (230, 50, 40))
         if kind == "taxi":
@@ -340,7 +483,7 @@ def vehicle(kind, w, color=0, pilot="", siren=0):
     return p.done()
 
 
-def _plane(w, col, pilot):
+def _plane(w, col, pilot, look):
     p = Pen(w, w * 0.64)
     f = lambda *v: [x * w for x in v]  # noqa: E731
     p.poly([(w * 0.06, w * 0.28), (w * 0.10, w * 0.05), (w * 0.26, w * 0.05), (w * 0.30, w * 0.28)], col, shade(col, 0.55), w * 0.012)
@@ -351,11 +494,11 @@ def _plane(w, col, pilot):
     for i in range(5):
         p.part(f(0.20 + 0.095 * i, 0.325, 0.265 + 0.095 * i, 0.405), GLASS)
     p.part(f(0.71, 0.31, 0.83, 0.42), GLASS)
-    _pilot(p, pilot, w * 0.77, w * 0.365, w * 0.095)
+    _pilot(p, pilot, w * 0.77, w * 0.365, w * 0.095, look)
     return p.done()
 
 
-def _heli(w, col, pilot):
+def _heli(w, col, pilot, look):
     p = Pen(w, w * 0.78)
     f = lambda *v: [x * w for x in v]  # noqa: E731
     p.part(f(0.04, 0.29, 0.40, 0.41), col)
@@ -363,7 +506,7 @@ def _heli(w, col, pilot):
     p.rect(f(0.02, 0.15, 0.045, 0.36), DGREY)
     p.part(f(0.34, 0.20, 0.88, 0.58), col, r=w * 0.07)
     p.part(f(0.62, 0.25, 0.84, 0.46), GLASS)
-    _pilot(p, pilot, w * 0.73, w * 0.36, w * 0.14)
+    _pilot(p, pilot, w * 0.73, w * 0.36, w * 0.14, look)
     p.rect(f(0.48, 0.10, 0.54, 0.21), DGREY)
     p.part(f(0.10, 0.065, 0.94, 0.105), (70, 70, 78))
     p.line([(w * 0.30, w * 0.70), (w * 0.94, w * 0.70)], DGREY, w * 0.028)

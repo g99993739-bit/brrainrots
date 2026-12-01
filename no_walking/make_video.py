@@ -9,19 +9,23 @@ the rules.
 
 Same recipe as ../gravity_off/make_video.py (and it re-uses that file's drawing and
 sound-effect helpers):
-  * narration : piper neural voice if PIPER_MODEL is set, otherwise ffmpeg's flite
+  * narration : YOUR recordings from ./voice (or VOICE_DIR) -- see SCRIPT.md; otherwise piper neural voice if
+                PIPER_MODEL is set, otherwise ffmpeg's flite
   * audio     : numpy-synthesised beat + sfx, ducked under the voice, chopped
                 whenever gravity is off
   * visuals   : PIL frames (procedural Roblox-style sprites from blocky.py, big stroked captions,
                 shake/zoom/glitch)
 
 Usage:
-  PIPER_MODEL=/path/en_US-ryan-high.onnx python3 make_video.py      # -> no_walking.mp4
+  python3 make_video.py --script                                    # print the narration to record
+  python3 make_video.py                                             # -> no_walking.mp4 (uses ./voice if present)
+  PIPER_MODEL=/path/en_US-ryan-high.onnx python3 make_video.py      # text-to-speech with a natural piper voice
   python3 make_video.py --stills 1.0,5.5                            # preview PNGs
   python3 make_video.py --audio-only
 """
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import os
@@ -114,6 +118,8 @@ VOICE_NAME = os.environ.get("VOICE", "slt")  # flite fallback voices: slt, awb, 
 VOICE_SPEED = os.environ.get("VOICE_SPEED", "1.17")
 PIPER_MODEL = os.environ.get("PIPER_MODEL")  # path to a piper .onnx voice -> natural voice
 PIPER_PACE = os.environ.get("PIPER_PACE", "0.88")  # <1 = faster
+# Your own narration: a folder with line00..line14 audio files (any format), or one full take.  Defaults to ./voice
+VOICE_DIR = os.environ.get("VOICE_DIR") or os.path.join(HERE, "voice")
 
 SCENE_OF_LINE = {0: "hook", 1: "nowalk", 2: "traffic", 3: "rule", 4: "sidewalk", 5: "gary", 6: "step",
                  7: "off", 8: "physics", 9: "launch", 10: "fall", 11: "yoyo", 12: "arrest", 13: "mayor", 14: "cta"}
@@ -150,22 +156,33 @@ def piper_sentence(text):
 
 
 def make_voice(i):
-    """-> (audio @ 44.1k, sentence end times in seconds).  Sentences are synthesised one by one so their
-    boundaries are known exactly; chunks inside a sentence are interpolated later."""
+    """-> (audio @ 44.1k, [(start, end)] of every sentence in seconds).
+
+    Sources, in priority order: your own recording (VOICE_DIR / ./voice), piper, flite.  Piper sentences are
+    synthesised one by one so their boundaries are exact; for recordings and flite they are found from pauses."""
     text = " ".join(sp for _, sp in LINES[i])
+    sents = split_sentences(text)
     gap = SENT_GAP.get(i, SENT_GAP_DEFAULT)
     out = os.path.join(WORK, f"line{i}.wav")
     meta = os.path.join(WORK, f"line{i}.json")
-    key = hashlib.md5(f"{text}|{PIPER_MODEL}|{PIPER_PACE}|{VOICE_NAME}|{VOICE_SPEED}|{gap}".encode()).hexdigest()
+    src = recorded_voice().get(i)
+    if src:
+        st = os.stat(src)
+        key = hashlib.md5(f"rec|{src}|{st.st_mtime}|{st.st_size}".encode()).hexdigest()
+    else:
+        key = hashlib.md5(f"{text}|{PIPER_MODEL}|{PIPER_PACE}|{VOICE_NAME}|{VOICE_SPEED}|{gap}".encode()).hexdigest()
     ends_raw = None
     if os.path.exists(out) and os.path.exists(meta):
         m = json.load(open(meta))
         if m["key"] == key:
             ends_raw = m["ends"]
     if ends_raw is None:
-        if PIPER_MODEL:  # natural neural voice (piper-tts)
+        if src:  # your own voice
+            to_wav(src, out)
+            ends_raw = []
+        elif PIPER_MODEL:  # natural neural voice (piper-tts)
             parts, ends, cur, rate = [], [], 0.0, 22050
-            for sent in split_sentences(text):
+            for sent in sents:
                 a, rate = piper_sentence(sent)
                 idx = np.where(np.abs(a) > 0.012)[0]
                 a = a[idx[0]: idx[-1] + 1]  # trim each sentence so the gap is exactly what we ask for
@@ -174,38 +191,150 @@ def make_voice(i):
                 ends.append(cur)
                 cur += gap
             raw = os.path.join(WORK, f"line{i}_raw.wav")
-            with wave.open(raw, "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(rate)
-                w.writeframes((np.concatenate(parts[:-1]) * 32767).astype(np.int16).tobytes())
-            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-af",
-                            "aresample=44100,highpass=f=80", "-ac", "1", "-c:a", "pcm_s16le", out], check=True)
+            write_wav(raw, np.concatenate(parts[:-1]), rate)
+            to_wav(raw, out, "highpass=f=80")
             ends_raw = ends
-        else:  # robotic fallback: ffmpeg flite, whole line at once (chunks get interpolated)
+        else:  # robotic fallback: ffmpeg flite, whole line at once
             tf = os.path.join(WORK, f"line{i}.txt")
             open(tf, "w").write(text)
             subprocess.run(
                 ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
                  f"flite=textfile={tf}:voice={VOICE_NAME}", "-af", f"atempo={VOICE_SPEED},aresample=44100,highpass=f=150",
                  "-ac", "1", "-c:a", "pcm_s16le", out], check=True)
-            ends_raw = [len(base.read_wav(out)) / SR]
+            ends_raw = []
         json.dump({"key": key, "ends": ends_raw}, open(meta, "w"))
     a = base.read_wav(out)
+    if src:  # real recordings: trim on the loudness envelope (room noise is never digital silence), even out levels
+        thr = quiet_level(a)
+        env = envelope(a)
+        loud = np.where(env > thr)[0]
+        if not len(loud):
+            sys.exit(f"voice: {os.path.basename(src)} looks silent")
+        a = a[max(0, int((loud[0] * 0.01 - 0.03) * SR)): int((loud[-1] * 0.01 + 0.04) * SR)]
+        mask = np.repeat(envelope(a) > thr, int(0.01 * SR))
+        speech = a[: len(mask)][mask]
+        a = a * min(10.0, 0.1 / max(1e-4, float(np.sqrt(np.mean(speech ** 2))) if len(speech) else 0.1))
+        return a, estimate_spans(a, sents, thr)
     idx = np.where(np.abs(a) > 0.012)[0]
     lead = idx[0] / SR
     a = a[idx[0]: idx[-1] + 1]
+    dur = len(a) / SR
+    if len(ends_raw) != len(sents):
+        return a, estimate_spans(a, sents, 0.012)
     ends = [max(0.05, e - lead) for e in ends_raw]
-    ends[-1] = len(a) / SR
-    return a, ends
+    ends[-1] = dur
+    return a, [(0.0 if k == 0 else ends[k - 1] + gap, ends[k]) for k in range(len(ends))]
 
 
-def pauses(a, min_len=0.08):
-    """[(middle, length)] of quiet stretches in a clip."""
+def write_wav(path, a, rate=SR):
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes((np.clip(a, -1, 1) * 32767).astype(np.int16).tobytes())
+
+
+def to_wav(src, dst, extra="highpass=f=70"):
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-vn", "-af", f"aresample=44100,{extra}",
+                    "-ac", "1", "-c:a", "pcm_s16le", dst], check=True)
+
+
+def envelope(a):
     win = int(0.01 * SR)
     n = len(a) // win
-    env = np.sqrt((a[: n * win].reshape(n, win) ** 2).mean(1))
-    quiet = env < 0.012
+    return np.sqrt((a[: n * win].reshape(n, win) ** 2).mean(1))
+
+
+def quiet_level(a):
+    """Silence threshold that adapts to a recording's level and room noise."""
+    env = envelope(a)
+    return max(0.012, 0.1 * float(np.percentile(env, 95))) if len(env) else 0.012
+
+
+AUDIO_EXT = (".wav", ".mp3", ".m4a", ".ogg", ".oga", ".flac", ".aac", ".opus", ".webm", ".mp4", ".mov")
+
+
+@lru_cache(maxsize=1)
+def recorded_voice():
+    """{line index: audio file} for your own narration, or {} to use text-to-speech."""
+    if not VOICE_DIR or not os.path.isdir(VOICE_DIR):
+        return {}
+    files = sorted(os.path.join(VOICE_DIR, f) for f in os.listdir(VOICE_DIR) if f.lower().endswith(AUDIO_EXT))
+    per = {}
+    for f in files:
+        m = re.match(r"line[ _-]?(\d+)", os.path.basename(f), re.I)
+        if m and int(m.group(1)) < len(LINES):
+            per[int(m.group(1))] = f
+    if per:
+        missing = [i for i in range(len(LINES)) if i not in per]
+        if missing:
+            print(f"voice: no recording for lines {missing} -- using text-to-speech for those", flush=True)
+        return per
+    if len(files) == 1:
+        return split_take(files[0])
+    if files:
+        sys.exit(f"voice: {len(files)} audio files in {VOICE_DIR} but none named line00..line{len(LINES) - 1:02d}. "
+                 "Name them like line00.mp3, or leave just one full take in the folder.")
+    return {}
+
+
+def split_take(path):
+    """Cut a single full narration take into the script's lines at its longest pauses."""
+    full = os.path.join(WORK, "take_full.wav")
+    to_wav(path, full)
+    a = base.read_wav(full)
+    dur = len(a) / SR
+    gaps = [(m, l) for m, l in pauses(a, 0.3, quiet_level(a)) if m - l / 2 > 0.05 and m + l / 2 < dur - 0.05]
+    gaps = sorted(gaps, key=lambda x: -x[1])[: len(LINES) - 1]
+    if len(gaps) < len(LINES) - 1:
+        sys.exit(f"voice: could only find {len(gaps) + 1} separate lines in {os.path.basename(path)} (need {len(LINES)}). "
+                 "Leave about a one-second pause between lines, or record one file per line.")
+    edges = [0.0] + sorted(m for m, _ in gaps) + [dur]
+    out = {}
+    for i in range(len(LINES)):
+        f = os.path.join(WORK, f"take_line{i:02d}.wav")
+        write_wav(f, a[int(edges[i] * SR): int(edges[i + 1] * SR)])
+        out[i] = f
+    print(f"voice: split {os.path.basename(path)} into {len(LINES)} lines at",
+          ", ".join(f"{e:.1f}s" for e in edges[1:-1]), flush=True)
+    return out
+
+
+def estimate_spans(a, sents, thr):
+    """Sentence (start, end) times inside a clip whose sentence boundaries are unknown.  Picks the set of pauses
+    that best explains the line: long pauses near where the text says each sentence should end."""
+    dur = len(a) / SR
+    n = len(sents) - 1
+    if n == 0:
+        return [(0.0, dur)]
+    w = np.array([len(s.replace(" ", "")) for s in sents], float)
+    expected = np.cumsum(w)[:-1] / w.sum() * dur
+    pz = [(m, l) for m, l in pauses(a, 0.1, thr) if l >= 0.1 and m - l / 2 > 0.15 and m + l / 2 < dur - 0.15]
+    if len(pz) >= n:
+        pz = sorted(sorted(pz, key=lambda x: -x[1])[:16])  # the 16 longest, back in time order
+        best = max(itertools.combinations(pz, n),
+                   key=lambda combo: sum(l for _, l in combo) - 0.35 * sum(abs(m - e) for (m, _), e in zip(combo, expected)))
+        cuts = [(m - l / 2, m + l / 2) for m, l in best]
+    else:  # not enough pauses: use the ones we have where they fit, text length for the rest
+        cuts, start = [], 0.0
+        for e in expected:
+            cands = [(m, l) for m, l in pz if start + 0.15 < m - l / 2]
+            m, l = min(cands, key=lambda x: abs(x[0] - e)) if cands else (max(e, start + 0.2), 0.0)
+            if cands:
+                pz.remove((m, l))
+            cuts.append((m - l / 2, m + l / 2))
+            start = m + l / 2
+    spans, start = [], 0.0
+    for end, nxt in cuts:
+        spans.append((start, end))
+        start = nxt
+    spans.append((start, dur))
+    return spans
+
+
+def pauses(a, min_len=0.08, thr=0.012):
+    """[(middle, length)] of quiet stretches in a clip."""
+    quiet = envelope(a) < thr
     segs, s0 = [], None
     for k, q in enumerate(list(quiet) + [False]):
         if q and s0 is None:
@@ -217,31 +346,33 @@ def pauses(a, min_len=0.08):
     return segs
 
 
-def chunk_bounds(i, a, ends):
+def chunk_bounds(i, a, spans):
     """Start time of each caption chunk (+ end) relative to the line start."""
     line = LINES[i]
-    gap = SENT_GAP.get(i, SENT_GAP_DEFAULT) if len(ends) > 1 else 0.0
+    dur = len(a) / SR
     bounds = [0.0] * (len(line) + 1)
     pz = [(m, l) for m, l in pauses(a, 0.05) if l >= 0.06]
-    j, s_start = 0, 0.0
-    for s, end in enumerate(ends):
+    j = 0
+    for s, (s0, s1) in enumerate(spans):
         group = []
         while j < len(line):
             group.append(j)
             term = line[j][1].rstrip()[-1] in ".?!"
             j += 1
-            if term:
+            if term and s < len(spans) - 1:
                 break
+        if not group:
+            continue
         w = np.array([len(line[g][1].replace(" ", "")) for g in group], float)
-        pos = s_start + np.cumsum(w) / w.sum() * (end - s_start)
-        prev = s_start
+        pos = s0 + np.cumsum(w) / w.sum() * (s1 - s0)
+        prev = s0
         for g in range(len(group) - 1):  # inside a sentence: snap to the nearest real pause (never reuse one)
-            near = [m for m, l in pz if abs(m - pos[g]) < 0.3 and prev + 0.25 < m < end - 0.2]
+            near = [m for m, l in pz if abs(m - pos[g]) < 0.3 and prev + 0.25 < m < s1 - 0.2]
             prev = min(near, key=lambda m: abs(m - pos[g])) if near else max(pos[g], prev + 0.25)
             bounds[group[g] + 1] = prev
-        bounds[group[-1] + 1] = end + gap / 2
-        s_start = end + gap
-    bounds[-1] = len(a) / SR
+        nxt = spans[s + 1][0] if s + 1 < len(spans) else dur
+        bounds[group[-1] + 1] = (s1 + nxt) / 2
+    bounds[-1] = dur
     for k in range(1, len(bounds)):
         bounds[k] = max(bounds[k], bounds[k - 1] + 0.12)
     return bounds
@@ -253,11 +384,11 @@ def build_timeline():
     LINE_T, CH = [], []
     cur = LEAD_IN
     for i in range(len(LINES)):
-        a, ends = make_voice(i)
+        a, spans = make_voice(i)
         VOICE.append(a)
         dur = len(a) / SR
         LINE_T.append((cur, cur + dur))
-        b = chunk_bounds(i, a, ends)
+        b = chunk_bounds(i, a, spans)
         CH.append([(cur + b[k], cur + b[k + 1]) for k in range(len(LINES[i]))])
         cur += dur + GAP.get(i, 0.15)
     TOTAL = cur + TAIL
@@ -542,18 +673,31 @@ def pose_kw(pose, ph=0.0):
     return {}
 
 
-def avatar(c, x, feet_y, h, pose="stand", ph=0.0, face="smile", angle=0.0, scale=1.0, alpha=1.0, **kw):
-    """Draw a Roblox avatar standing with its feet at (x, feet_y)."""
+# The cast.  Everyone else in town gets a seeded random outfit (B.random_look).
+GARY = B.Look(skin=(238, 190, 150), shirt=(255, 140, 30), shirt2=(255, 255, 255), pants=(40, 70, 160), hair="spiky",
+              hair_col=(110, 62, 30), pattern="hoodie", logo="G", shoes=(245, 245, 245), sleeves="long")
+GARY_KING = GARY._replace(hat="crown")
+GARY_DARK = B.Look(skin=DARK, shirt=DARK, shirt2=DARK, pants=DARK, hair="spiky", hair_col=DARK, shoes=DARK)  # reveal silhouette
+MAYOR = B.Look(skin=(255, 220, 185), shirt=(36, 36, 44), pants=(36, 36, 44), hair="short", hair_col=(205, 205, 210),
+               hat="tophat", pattern="suit", shoes=(20, 20, 24), sleeves="long", stache=(205, 205, 210))
+
+
+def townie(seed):
+    return B.random_look(seed)
+
+
+def avatar(c, x, feet_y, h, pose="stand", ph=0.0, face="smile", look=None, angle=0.0, scale=1.0, alpha=1.0):
+    """Draw a Roblox avatar standing with its feet at (x, feet_y).  Default look: Gary."""
     h = int(h)
-    spr = B.noob(h, face=face, **pose_kw(pose, ph), **kw)
-    u = h / 5.2
-    extra = u if kw.get("acc") else 0.0
-    place(c, spr, x, feet_y - (extra + h) + spr.height / 2, scale, angle, alpha)
+    spr = B.noob(h, look or GARY, face, **pose_kw(pose, ph))
+    place(c, spr, x, feet_y - (B.NOOB_HEADROOM * h / 5.2 + h) + spr.height / 2, scale, angle, alpha)
 
 
-@lru_cache(maxsize=1024)
-def veh(kind, w, color=0, pilot="", d=1, siren=0):
-    spr = B.vehicle(kind, int(w), color, pilot, siren)
+@lru_cache(maxsize=2048)
+def veh(kind, w, color=0, pilot="", d=1, siren=0, who=None):
+    """Vehicle sprite; `who` = the driver's Look, or a seed for a random townie (default: derived from colour)."""
+    look = who if isinstance(who, B.Look) else townie(color * 37 + len(kind) if who is None else who)
+    spr = B.vehicle(kind, int(w), color, pilot, siren, look)
     return spr.transpose(Image.FLIP_LEFT_RIGHT) if d < 0 else spr
 
 
@@ -588,7 +732,7 @@ def town(c, dusty=False):
 def make_traffic(seed, n, lanes, kinds, sizes, speeds, faces=("smile",)):
     rng = random.Random(seed)
     return [(rng.choice(kinds), rng.choice(lanes) + rng.randint(-30, 30), rng.randint(*sizes), rng.uniform(*speeds),
-             rng.uniform(0, W + 500), rng.choice((1, -1)), rng.randint(0, 7), rng.choice(faces)) for _ in range(n)]
+             rng.uniform(0, W + 500), rng.choice((1, -1)), rng.randint(0, 7), rng.choice(faces), seed * 100 + i) for i in range(n)]
 
 
 SKY_CARS = make_traffic(4, 10, [330, 470, 620, 770, 900], GROUND_KINDS + ["heli"], (150, 215), (90, 190))
@@ -598,10 +742,10 @@ SKY_SMALL = make_traffic(2, 9, [520, 640, 760, 860], GROUND_KINDS, (110, 150), (
 
 def fly_traffic(c, t, specs):
     span = W + 500
-    for kind, lane, size, speed, x0, dr, col, face in specs:
+    for kind, lane, size, speed, x0, dr, col, face, who in specs:
         x = (x0 + dr * speed * t) % span - 250
         y = lane + 14 * math.sin(t * 2.3 + x0)
-        place(c, veh(kind, size, col, face, dr, int(t * 6 + x0) % 2), x, y)
+        place(c, veh(kind, size, col, face, dr, int(t * 6 + x0) % 2, who), x, y)
 
 
 def bubble(c, x, y, w, h, tail_to, fill=(255, 255, 255), outline=(20, 20, 30)):
@@ -671,7 +815,8 @@ def sc_hook(c, S):
         for k in range(5):
             shock_ring(c, 540, GROUND + 30, (qq - 0.1 - k * BEAT) / 0.7, 900)
         step = (qq % BEAT) / BEAT
-        avatar(c, 540, GROUND + 10 - 22 * abs(math.sin(math.pi * step)), 330, "walk", ph=math.pi * qq / BEAT, scale=out_back(qq / 0.25))
+        avatar(c, 540, GROUND + 10 - 22 * abs(math.sin(math.pi * step)), 330, "walk", ph=math.pi * qq / BEAT,
+               look=townie(3), scale=out_back(qq / 0.25))
 
 
 def sc_nowalk(c, S):
@@ -680,7 +825,7 @@ def sc_nowalk(c, S):
     back, front = no_sign_parts(330)
     pulse = k * (1 + 0.025 * math.sin(t * 10))
     place(c, back, 540, 640, pulse)
-    place(c, B.noob(440, **pose_kw("walk", math.pi * (t - CH[1][0][0]) / BEAT)), 540, 660, pulse)
+    place(c, B.noob(440, townie(5), "smile", **pose_kw("walk", math.pi * (t - CH[1][0][0]) / BEAT)), 540, 660, pulse)
     place(c, front, 540, 640, pulse)
     if S.ci >= 1:
         kk = out_back((t - CH[1][1][0]) / 0.25)
@@ -693,8 +838,8 @@ def sc_traffic(c, S):
     fly_traffic(c, t, SKY_CARS)
     if S.ci >= 1:
         k = clamp((t - CH[2][1][0]) / 0.5)
-        fly_traffic(c, t, [(kd, lane, max(60, int(sz * k / 20) * 20), sp, x0 - 400 * (1 - k), dr, col, face)
-                           for kd, lane, sz, sp, x0, dr, col, face in SKY_PLANES])
+        fly_traffic(c, t, [(kd, lane, max(60, int(sz * k / 20) * 20), sp, x0 - 400 * (1 - k), dr, col, face, who)
+                           for kd, lane, sz, sp, x0, dr, col, face, who in SKY_PLANES])
     if S.ci == 2:
         t0 = CH[2][2][0]
         panel(c, (30, 330, 1050, 1070), alpha=0.9)
@@ -727,7 +872,7 @@ def sc_rule(c, S):
             sc = 1 + 2.2 * (1 - out_cubic(qq / 0.18)) if qq < 0.18 else 1.0
             place(c, text_sprite("NEVER\nWALK", 150, (225, 30, 50), 0), 540, by + 74, sc, angle=-5)
             for sx in (190, 890):
-                place(c, B.noob(120), sx, by + 80, sc)
+                place(c, B.noob(120, townie(sx)), sx, by + 80, sc)
                 place(c, no_sign_parts(75)[1], sx, by + 74, sc)
     flash = int(t * 6) % 2
     place(c, B.siren_light(150, flash, "red"), 110, 250, angle=8 if flash else -8)
@@ -769,7 +914,7 @@ def sc_gary(c, S):
     gx, gh = 330, 470
     top = GROUND + 10 - gh
     if S.ci == 0:
-        avatar(c, gx + math.sin(t * 7) * 3, GROUND + 10, gh, face="", skin=DARK, shirt=DARK, pants=DARK)
+        avatar(c, gx + math.sin(t * 7) * 3, GROUND + 10, gh, face="", look=GARY_DARK)
         place(c, text_sprite("?", 240, YELLOW, 18), gx, top - 110, 1 + 0.08 * math.sin(t * 9), angle=math.sin(t * 5) * 8)
     else:
         avatar(c, gx, GROUND + 10, gh, "stand", face="smile")
@@ -885,13 +1030,13 @@ def sc_launch(c, S):
         if qq < hit:
             u = qq / hit
             x, y = 540 + 250 * u, H + 100 - (H + 100 - 440) * (u ** 1.4)
-            rocket(c, veh("car", 300, 1, "shout", 1), x, y, 70, 300, 180)
+            rocket(c, veh("car", 300, 1, "shout", 1, who=MAYOR), x, y, 70, 300, 180)
             rounded_label(c, "MAYOR", x - 200, y + 10, 52, (255, 255, 255), (36, 90, 230), 0, 36, angle=8)
             place(c, text_sprite("AAAAAAH", 90, (255, 255, 255), 10), 330, 760 + 10 * math.sin(t * 30), angle=-8)
         else:
             q2 = qq - hit
             place(c, B.boom(int(620 * out_back(q2 / 0.3) / 40) * 40 + 40, 1), 790, 440, alpha=1 - clamp((q2 - 0.5) / 0.7))
-            place(c, veh("car", 300, 1, "dead", 1), 790 + 200 * q2, 440 + 900 * q2 ** 2 - 200 * q2, angle=70 - 700 * q2)
+            place(c, veh("car", 300, 1, "dead", 1, who=MAYOR), 790 + 200 * q2, 440 + 900 * q2 ** 2 - 200 * q2, angle=70 - 700 * q2)
     if t >= EV["shoot"]:
         alt = int(((t - EV["shoot"]) ** 1.5) * 4000)
         rounded_label(c, f"ALTITUDE: {alt:,} m", 540, 290, 54, (255, 255, 255), (20, 22, 28), 0, 40)
@@ -1002,11 +1147,11 @@ def sc_arrest(c, S):
         yb = y + 12 * math.sin(t * 3 + k)
         flash = (int(t * 8) + k) % 2
         d.ellipse([x - 135, yb - 135, x + 135, yb + 135], fill=mix_col((120, 150, 190), cols[flash], 0.3))
-        place(c, veh("police", 220, 0, faces[k], 1 if k != 1 else -1, flash), x, yb)
+        place(c, veh("police", 220, 0, faces[k], 1 if k != 1 else -1, flash, 70 + k), x, yb)
     # wrecked mayor car + bandaged mayor
-    place(c, veh("car", 260, 1, "dead", 1), 190, GROUND - 20, angle=170)
+    place(c, veh("car", 260, 1, "", 1), 190, GROUND - 20, angle=170)  # the mayor's (now empty) car
     place(c, B.puff(130), 120, GROUND - 130 - 20 * math.sin(t * 3))
-    avatar(c, 340, GROUND + 10, 270, "stand", face="bandage", acc="tophat", shirt=B.BLACK, pants=B.BLACK)
+    avatar(c, 340, GROUND + 10, 270, "stand", face="bandage", look=MAYOR)
     place(c, text_sprite("MAYOR", 44, (255, 255, 255), 8), 340, GROUND - 330)
     gs, gx = 340, 770
     avatar(c, gx, GROUND + 10, gs, "stand", face="shades" if S.ci >= 2 else "smile")
@@ -1017,7 +1162,7 @@ def sc_arrest(c, S):
     elif S.ci == 1:
         k = out_back((t - CH[12][1][0]) / 0.25)
         bubble(c, 540, 650, 820, 200, (540, 480))
-        place(c, B.noob(150), 290, 650, k)
+        place(c, B.noob(150, townie(77)), 290, 650, k)
         place(c, no_sign_parts(75)[1], 290, 650, k)
         place(c, text_sprite("= WALKING", 90, (20, 20, 30), 0), 650, 650, k)
     else:
@@ -1039,8 +1184,9 @@ def sc_mayor(c, S):
              ("ambulance", 170, 720), ("fire", 910, 720)]
     faces = ["cry", "heart", "cry", "heart", "cry", "heart", "cry"]
     for k, ((kind, x, y), f) in enumerate(zip(specs, faces)):
-        place(c, veh(kind, 190, k, f, 1 if k % 2 else -1, 0), x, y - 40 * lift - 8 * math.sin(t * 2 + k))
-    avatar(c, 540, GROUND + 10 - 24 * lift, 450, "walk", ph=math.pi * (t - LINE_T[13][0]) / BEAT, face="smile", acc="crown")
+        place(c, veh(kind, 190, k, f, 1 if k % 2 else -1, 0, townie(50 + k)._replace(hat="party")),
+              x, y - 40 * lift - 8 * math.sin(t * 2 + k))
+    avatar(c, 540, GROUND + 10 - 24 * lift, 450, "walk", ph=math.pi * (t - LINE_T[13][0]) / BEAT, face="smile", look=GARY_KING)
     k = out_back((t - CH[13][0][0] - 0.1) / 0.3)
     rounded_label(c, "MAYOR GARY", 540, 320, 104, (255, 255, 255), (36, 90, 230), 0, 70,
                   scale=max(0.01, k) * (1 + 0.03 * math.sin(t * 8)), angle=-3)
@@ -1055,7 +1201,7 @@ def sc_mayor(c, S):
 
 def sc_cta(c, S):
     t = S.t
-    avatar(c, 540, 880, 560, "dance", ph=t * 7, face="shades", acc="crown", angle=math.sin(t * 6) * 4)
+    avatar(c, 540, 880, 560, "dance", ph=t * 7, face="shades", look=GARY_KING, angle=math.sin(t * 6) * 4)
     rounded_label(c, "+ FOLLOW", 540, 1040, 120, (255, 255, 255), (255, 40, 90), 0, 60, scale=1 + 0.07 * math.sin(t * 8))
     rng = random.Random(9)
     for i in range(10):
@@ -1200,7 +1346,15 @@ def render_video(audio_path):
     print("wrote", OUT)
 
 
+def print_script():
+    for i, line in enumerate(LINES):
+        print(f"line{i:02d}: " + " ".join(sp for _, sp in line))
+
+
 if __name__ == "__main__":
+    if "--script" in sys.argv:  # the narration, for recording your own voice
+        print_script()
+        sys.exit()
     build_timeline()
     build_hits()
     print(f"total {TOTAL:.1f}s")
