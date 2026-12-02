@@ -1,0 +1,8 @@
+sku,name,current_stock,avg_daily_sales,sold_last_30_days,lead_time_days,moq,safety_stock,unit_cost,order_cost,holding_cost_pct,seasonal_factor
+SKU-101,Black Hoodie M,12,,180,10,50,,18,40,25,
+SKU-102,White Tee L,240,8,,7,100,30,4,25,20,
+SKU-103,Denim Jacket S,600,3,,21,20,,35,,,
+SKU-104,Wool Beanie,40,,90,14,24,,6,,,1.5
+SKU-105,Neon Windbreaker,150,0,,30,10,,22,,,
+SKU-106,Cargo Pants M,95,,,12,30,,15,,,
+SKU-107,Canvas Tote,300,9,,5,25,20,3,,,
